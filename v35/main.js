@@ -1,0 +1,1221 @@
+import {createNavigation} from './navigation.js';
+import {updateAxes} from './geographicAxes.js';
+const $ = id => document.getElementById(id);
+
+let py, vtk, session, renderer, win, interactor;
+let actor, boundaryActor, lastProjection;
+let activeLut, coastActor, coastObjects = [], coastKey;
+let meshRadius = 1;
+let cameraStyle, imageStyle;
+const coastCache = new Map();
+const palettes = new Map();
+let globeActor, globeSource, globeMapper;
+let globeAdded = false;
+let resizeFrame = 0;
+let viewportObserver;
+let resizing = false;
+let lastViewportWidth = 0;
+let lastViewportHeight = 0;
+let objects = [];
+let variables = [];
+let busy = false;
+let ready = false;
+let boundariesAdded = false;
+let activeScalars, activePoly, activeMapper, rawValues;
+let pickCoordinates, pickIndices, pickVertices, picked = null, pickObjects = [], pickActor;
+let displayed = null;
+let navigation, navigationKey, gridActor, gridObjects = [], gridKey = '';
+const copies = new Map();
+function removeActor(source) {
+    renderer.removeActor(source);
+    for (const copy of copies.get(source) || []) { renderer.removeActor(copy); copy.$delete(); }
+    copies.delete(source);
+}
+function addActor(source, periodic = navigation?.periodic && lastProjection === 'linear') {
+    renderer.addActor(source);
+    if (!periodic || copies.has(source)) return;
+    const replicas = [];
+    for (const offset of [-360,360]) {
+        const copy = vtk.vtkActor();
+        copy.setMapper(source.getMapper());
+        copy.setProperty(source.getProperty());
+        copy.setPickable(source === actor);
+        copy.setPosition(offset,0,0);
+        renderer.addActor(copy); replicas.push(copy);
+    }
+    copies.set(source,replicas);
+}
+function setGrid(lines) {
+    const key=JSON.stringify(lines);
+    if(key===gridKey) return;
+    gridKey=key;
+    if(gridActor) renderer.removeActor(gridActor);
+    for(const o of gridObjects.reverse()) o.$delete();
+    gridObjects=[]; gridActor=null;
+    if(!lines.length) return;
+    const create=name=>{const o=vtk[name]();gridObjects.push(o);return o;};
+    const points=create('vtkPoints'), cells=create('vtkCellArray'), xyz=[];
+    for(const [x0,y0,x1,y1] of lines){const i=xyz.length/3;xyz.push(x0,y0,.015,x1,y1,.015);cells.insertNextCell(2);cells.insertCellPoint(i);cells.insertCellPoint(i+1);}
+    const array=session.typedArrayInterface.toVTKAoSArray(new Float32Array(xyz),3,'Graticule');gridObjects.push(array);points.setData(array);
+    const poly=create('vtkPolyData');poly.setPoints(points);poly.setLines(cells);
+    const mapper=create('vtkPolyDataMapper');mapper.setInputData(poly);mapper.scalarVisibilityOff();
+    gridActor=create('vtkActor');gridActor.setMapper(mapper);gridActor.setPickable(false);
+    const property=gridActor.getProperty();property.setColor(.85,.85,.85);property.setOpacity(.55);property.setAmbient(1);property.setDiffuse(0);
+    renderer.addActor(gridActor);
+}
+function refreshAxes() {
+    const linear=lastProjection==='linear' && !!navigation;
+    $('linear-options').hidden=!linear;
+    const svg=$('geographic-overlay');
+    if(!linear){svg.replaceChildren();setGrid([]);return;}
+    updateAxes({navigation,canvas:$('vtk-canvas'),svg,axes:$('geo-axes').checked,graticule:$('graticule').checked,setGrid});
+}
+
+
+function clearPick() {
+    if (pickActor) removeActor(pickActor);
+    for (const object of pickObjects.reverse()) object.$delete();
+    pickObjects = []; pickActor = null; picked = null;
+}
+
+function pickedIndex(flat) {
+    // The compacted IDs are sorted in original NetCDF order.
+    let lo = 0, hi = pickIndices.length;
+    while (lo < hi) { const mid = (lo + hi) >>> 1; if (pickIndices[mid] < flat) lo = mid + 1; else hi = mid; }
+    return pickIndices[lo] === flat ? lo : -1;
+}
+
+function highlightCell(id) {
+    if (pickActor) removeActor(pickActor);
+    for (const object of pickObjects.reverse()) object.$delete();
+    pickObjects = []; pickActor = null;
+    if (id < 0) return;
+    const create = name => { const o = vtk[name](); pickObjects.push(o); return o; };
+    const xyz = pickCoordinates.slice(id * pickVertices * 3, (id + 1) * pickVertices * 3);
+    pickActor = createBoundaryActor(create, pickObjects, 1, pickVertices, lastProjection, xyz, 3);
+    pickActor.getProperty().setColor(1, 1, 0);
+    pickActor.getProperty().setLineWidth(3);
+    addActor(pickActor);
+}
+
+function pickedStatus() {
+    const id = pickedIndex(picked.flat);
+    const c = picked.info;
+    const lines = [`Variable: ${displayed.variable.name}`, `Value: ${id < 0 ? 'Masked' : Number(rawValues[id]).toPrecision(7)} ${displayed.units}`];
+    if (c.longitude !== null) lines.push(`Longitude: ${c.longitude.toFixed(5)}°`);
+    if (c.latitude !== null) lines.push(`Latitude: ${c.latitude.toFixed(5)}°`);
+    lines.push(c.dimensions.map((d,i) => `${c.indices.length === 2 ? ['J','I'][i] : d}=${c.indices[i]}`).join(', '));
+    for (const a of displayed.variable.axes) {
+        const key = a.kind === 'time' ? 'L' : a.kind === 'vertical' ? 'K' : a.name;
+        lines.push(`${key}: ${displayed.reduced.includes(a.name) ? 'Reduced' : axisDescription(a, displayed.selected[a.name] ?? displayed.indices[a.name] ?? 0)}`);
+    }
+    log(lines.join('\n'));
+}
+
+async function pickCell(event) {
+    if (busy || resizing || !displayed || !actor || !pickIndices) return;
+    busy = true;
+    let picker;
+    try {
+        if (typeof vtk.vtkCellPicker !== 'function') throw Error('Cell picker unavailable in this VTK.wasm build');
+        picker = vtk.vtkCellPicker();
+        picker.setTolerance(0.00001);
+        const canvas = $('vtk-canvas'), rect = canvas.getBoundingClientRect();
+        const x = (event.clientX - rect.left) * canvas.width / rect.width;
+        const y = canvas.height - 1 - (event.clientY - rect.top) * canvas.height / rect.height;
+        await picker.pick(x, y, 0, renderer);
+        const id = Number(picker.getCellId());
+        if (id < 0 || id >= pickIndices.length) { clearPick(); log('No cell selected'); await win.render(); return; }
+        // The globe is intentionally non-pickable; reject intersections on its far side.
+        if (lastProjection === 'sphere') {
+            const point = picker.getPickPosition();
+            const camera = renderer.getActiveCamera();
+            const pos = camera.getPosition(), focal = camera.getFocalPoint();
+            const direction = Array.from(pos, (v,i) => v - focal[i]);
+            const norm = Math.hypot(...direction);
+            const depth = direction.reduce((sum,v,i) => sum + v * point[i] / norm, 0);
+            const radius2 = Array.from(point).reduce((sum,v) => sum + v*v, 0);
+            if (depth < 0 && radius2 - depth*depth < 1) { clearPick(); log('No cell selected'); await win.render(); return; }
+        }
+        const flat = pickIndices[id];
+        py.globals.set('pick_name', displayed.variable.name);
+        py.globals.set('pick_flat', flat);
+        const info = JSON.parse(await py.runPythonAsync('picked_cell(pick_name, pick_flat)'));
+        picked = {flat, info, name: displayed.variable.name};
+        highlightCell(id); pickedStatus(); await win.render();
+    } catch (error) { log('Picking unavailable: ' + error.message); console.error(error); }
+    finally { if (picker) picker.$delete(); busy = false; scheduleCanvasResize(); }
+}
+
+let levelSettings = { mode: 'discrete', pending: true };
+let renderedPaletteKey = '';
+let activePlayer = null, playGeneration = 0;
+let geometryChanged = false;
+let frameBusy = false;
+let operation = 'var = var', outputUnits = '', reducedAxes = [], selectedAxes = {};
+function resetOperation() {
+    operation = 'var = var'; outputUnits = ''; reducedAxes = []; selectedAxes = {};
+    $('expression').value = operation; $('output-units').value = '';
+}
+async function estimateOperation(expression) {
+    py.globals.set('op_name', variables[$('variable').selectedIndex].name);
+    py.globals.set('op_expression', expression);
+    const info = JSON.parse(await py.runPythonAsync('operation_info(op_name, op_expression)'));
+    const message = [
+        ...(info.order.length ? [info.order.join(" → ")] : []),
+        `${info.reads} slices`,
+        `${(info.volume / 1e9).toFixed(3)} GB decoded data`,
+        `~${(info.workspace / 1e9).toFixed(3)} GB temporary arrays (excluding file and VTK)`
+    ].join('\n');
+    log(message);
+    info.message = message;
+    return info;
+}
+async function changeOperation(apply) {
+    if (busy || !variables.length) return;
+    stopPlayback(); busy = true;
+    const previous = {operation, outputUnits, reducedAxes, selectedAxes, levelSettings: {...levelSettings}};
+    $('controls').disabled = true;
+    try {
+        const expression = $('expression').value.trim();
+        const info = await estimateOperation(expression);
+        if (!apply) return;
+        if ((info.volume > 0.5e9 || info.workspace > 0.25e9 || info.reads >= 100) && !window.confirm(info.message + '\nRun calculation?')) return;
+        operation = expression; outputUnits = $('output-units').value.trim(); reducedAxes = info.reduced; selectedAxes = info.selected;
+        resetLevels();
+    } catch (error) {
+        reportOperation(error);
+        return;
+    }
+    finally { busy = false; $('controls').disabled = false; }
+    log('Calculating operation…');
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    if (await update(false, true)) { axes(true); }
+    else {
+        ({operation, outputUnits, reducedAxes, selectedAxes, levelSettings} = previous);
+        levelInputs();
+    }
+}
+
+
+const colors = [
+    [49, 54, 149], [116, 173, 209], [255, 255, 191],
+    [244, 109, 67], [165, 0, 38]
+];
+
+// Display only the latest status message.
+function log(message) {
+    $('status').textContent = message;
+    $('status').scrollTop = 0;
+    if (!ready) $('startup-status').textContent = message;
+}
+
+function report(error) {
+    log(`Error: ${error}`);
+    console.error(error);
+}
+
+// Keep operation errors concise; retain the full traceback in the console.
+function reportOperation(error) {
+    const detail = String(error);
+    const messages = [
+        [/Variable has no time dimension/i, 'No time dimension'],
+        [/Variable has no vertical dimension/i, 'No vertical dimension'],
+        [/Ambiguous reduction axis/i, 'Ambiguous dimension'],
+        [/Dimension already reduced/i, 'Dimension already reduced'],
+        [/Unknown reduction operator/i, 'Unknown operator'],
+        [/Index out of range/i, 'Index out of range'],
+        [/Coordinate out of range/i, 'Coordinate out of range'],
+        [/No physical coordinate/i, 'No physical coordinate'],
+        [/Invalid index|Invalid coordinate/i, 'Syntax error'],
+        [/Division by zero/i, 'Division by zero'],
+        [/No valid cells/i, 'No valid cells'],
+        [/SyntaxError|Invalid expression syntax|Expected var = expression|Unsupported expression|Invalid reduction|Unsupported reduction axis|Use comma-separated reductions|Use one variable reference|Expression must reference var|Expression too long/i, 'Syntax error']
+    ];
+    log(messages.find(([pattern]) => pattern.test(detail))?.[1] ?? 'Operation failed');
+    console.error(error);
+}
+
+// Convert an HTML color picker value to normalized VTK RGB components.
+function pickerRGB(id) {
+    const hex = $(id).value;
+    return [1, 3, 5].map(offset =>
+        parseInt(hex.slice(offset, offset + 2), 16) / 255
+    );
+}
+
+// Use the same color for the HTML placeholder and the VTK renderer.
+function applyBackground() {
+    const color = $('background-color').value;
+    $('viewport').style.backgroundColor = color;
+    renderer.setBackground(...pickerRGB('background-color'));
+    if (typeof renderer.setBackground2 === 'function') {
+        renderer.setBackground2(...pickerRGB('background-color'));
+    }
+    if (typeof renderer.gradientBackgroundOff === 'function') {
+        renderer.gradientBackgroundOff();
+    }
+}
+
+// Update existing actors without rebuilding geometry or resetting the camera.
+async function updateDisplayColors() {
+    if (!renderer || !win) return;
+    applyBackground();
+    if (coastActor) coastActor.getProperty().setColor(...pickerRGB('coast-color'));
+    if (boundaryActor) boundaryActor.getProperty().setColor(...pickerRGB('bounds-color'));
+    await win.render();
+}
+
+// Add or remove the independent boundary actor, without rebuilding the mesh.
+function updateBoundaries() {
+    if (!boundaryActor) return;
+    if ($('edges').checked && !boundariesAdded) {
+        addActor(boundaryActor);
+        boundariesAdded = true;
+    } else if (!$('edges').checked && boundariesAdded) {
+        removeActor(boundaryActor);
+        boundariesAdded = false;
+    }
+}
+
+// Keep the opaque globe independent of the data and boundary actors.
+function createGlobe() {
+    globeSource = vtk.vtkSphereSource();
+    globeSource.setRadius(1.0);
+    globeSource.setThetaResolution(180);
+    globeSource.setPhiResolution(180);
+
+    globeMapper = vtk.vtkPolyDataMapper();
+    globeMapper.setInputConnection(globeSource.getOutputPort());
+    globeMapper.scalarVisibilityOff();
+
+    globeActor = vtk.vtkActor();
+    globeActor.setMapper(globeMapper);
+    globeActor.setPickable(false);
+    globeActor.getProperty().setColor(0.65, 0.65, 0.65);
+    globeActor.getProperty().setAmbient(1);
+    globeActor.getProperty().setDiffuse(0);
+    globeActor.setVisibility(true);
+}
+
+// The opaque globe must not belong to the planar renderer scene.
+function updateGlobe(projection) {
+    if (projection === 'sphere' && !globeAdded) {
+        renderer.addActor(globeActor);
+        globeAdded = true;
+    } else if (projection !== 'sphere' && globeAdded) {
+        renderer.removeActor(globeActor);
+        globeAdded = false;
+    }
+}
+
+// Planar cell faces are chords of the sphere. Lift the entire mesh just
+// enough to keep those faces outside the opaque unit sphere.
+function liftSphericalMesh(xyz, n) {
+    let minimum = 1;
+    for (let i = 0; i < xyz.length; i += 3 * n) {
+        let x = 0, y = 0, z = 0;
+        for (let j = i; j < i + 3 * n; j += 3) {
+            x += xyz[j];
+            y += xyz[j + 1];
+            z += xyz[j + 2];
+        }
+        const length = Math.hypot(x, y, z);
+        if (length < 1e-10) throw Error('Degenerate spherical cell');
+        for (let j = i; j < i + 3 * n; j += 3) {
+            const dot = (x * xyz[j] + y * xyz[j + 1] + z * xyz[j + 2]) / length;
+            minimum = Math.min(minimum, dot);
+        }
+    }
+    if (minimum <= 0) throw Error('Spherical cell spans more than a hemisphere');
+    const scale = 1.0001 / minimum;
+    return Float32Array.from(xyz, value => value * scale);
+}
+
+// Read the container, never the canvas: its size is independent of VTK.
+function synchronizeCanvas() {
+    const viewport = $('viewport');
+    const width = viewport.clientWidth;
+    const height = viewport.clientHeight;
+
+    if (width <= 0 || height <= 0) return false;
+
+    const canvas = $('vtk-canvas');
+    if (canvas.width === width && canvas.height === height &&
+        lastViewportWidth === width && lastViewportHeight === height) {
+        return false;
+    }
+
+    // VTK owns the drawing buffer. Do not assign canvas.width/height.
+    win.setSize(width, height);
+    lastViewportWidth = width;
+    lastViewportHeight = height;
+    return true;
+}
+
+// Coalesce layout changes and defer them while a mesh is being replaced.
+function scheduleCanvasResize() {
+    cancelAnimationFrame(resizeFrame);
+    resizeFrame = requestAnimationFrame(async () => {
+        if (!ready || busy || resizing) return;
+        resizing = true;
+        try {
+            if (synchronizeCanvas()) { if(lastProjection==='linear') navigation.resize(); await win.render(); }
+        } catch (error) {
+            report(error);
+        } finally {
+            resizing = false;
+        }
+    });
+}
+
+// Keep original scalar values separate from the display mapping.
+function dataRange(values) {
+    let lo = Infinity, hi = -Infinity;
+    for (const value of values) {
+        if (!Number.isFinite(value)) continue;
+        lo = Math.min(lo, value);
+        hi = Math.max(hi, value);
+    }
+    if (!Number.isFinite(lo)) return [0, 1];
+    if (lo === hi) {
+        const delta = Math.max(1, Math.abs(lo)) * 1e-6;
+        lo -= delta;
+        hi += delta;
+    }
+    return [lo, hi];
+}
+
+// Choose a readable decimal step close to twenty classes, rounding bounds inward.
+function initializeLevels(values) {
+    if (!levelSettings.pending) return;
+    const [min, max] = dataRange(values);
+    if (levelSettings.mode === 'continuous') {
+        levelSettings = { mode: 'continuous', lo: min, hi: max };
+        $('level-min').value = min;
+        $('level-max').value = max;
+        levelInputs();
+        return;
+    }
+    const target = (max - min) / 20;
+    const power = Math.pow(10, Math.floor(Math.log10(target)));
+    const candidates = [0.5, 1, 2, 2.5, 5, 10, 20].map(v => v * power);
+    const options = candidates.map(delta => {
+        const lo = Number((Math.ceil(min / delta - 1e-10) * delta).toPrecision(14));
+        const hi = Number((Math.floor(max / delta + 1e-10) * delta).toPrecision(14));
+        return { mode: 'discrete', lo, hi, delta, count: Math.round((hi - lo) / delta) };
+    }).filter(option => option.count > 0 && option.hi > option.lo);
+    if (!options.length) {
+        options.push({ mode: 'discrete', lo: min, hi: max, delta: target, count: 20 });
+    }
+    levelSettings = options.reduce((a, b) => Math.abs(b.count - 20) < Math.abs(a.count - 20) ? b : a);
+    for (const [id, value] of [['min', levelSettings.lo], ['max', levelSettings.hi], ['delta', levelSettings.delta]]) {
+        $('level-' + id).value = Number(value.toPrecision(14));
+    }
+    levelInputs();
+}
+
+function displayRange(values) {
+    return [levelSettings.lo, levelSettings.hi];
+}
+
+function paletteColor(stops, fraction) {
+    const t = fraction * (stops.length - 1);
+    const k = Math.min(stops.length - 2, Math.floor(t));
+    return stops[k].map((x, j) =>
+        (x * (1 - (t - k)) + stops[k + 1][j] * (t - k)) / 255);
+}
+
+function applyPalette(lut, values = rawValues) {
+    renderedPaletteKey = `${$('palette').value}:${$('reverse').checked}`;
+    const source = palettes.get($('palette').value) || colors;
+    const stops = $('reverse').checked ? [...source].reverse() : source;
+    const [lo, hi] = displayRange(values);
+    const discrete = levelSettings.mode === 'discrete';
+    const count = discrete ? levelSettings.count : 256;
+    lut.setNumberOfTableValues(count);
+    lut.setTableRange(discrete ? 0 : lo, discrete ? count : hi);
+    lut.build();
+    const css = [];
+    for (let i = 0; i < count; i++) {
+        const rgb = paletteColor(stops, count === 1 ? 0.5 : i / (count - 1));
+        lut.setTableValue(i, ...rgb, 1);
+        if (discrete) {
+            const start = 100 * i * levelSettings.delta / (hi - lo);
+            const end = Math.min(100, 100 * (i + 1) * levelSettings.delta / (hi - lo));
+            css.push(`rgb(${rgb.map(x => Math.round(x * 255)).join(',')}) ${start}% ${end}%`);
+        }
+    }
+    lut.modified();
+    $('legend').style.background = discrete && count === 1 ? `rgb(${paletteColor(stops, 0.5).map(x => Math.round(x * 255)).join(',')})` : `linear-gradient(to right, ${discrete ? css.join(',') : stops.map(c => `rgb(${c.join(',')})`).join(',')})`;
+    $('min').textContent = lo.toPrecision(5);
+    $('max').textContent = hi.toPrecision(5);
+    $('legend').title = discrete ? `Class width: ${levelSettings.delta}; ${count} classes` : '';
+    const ticks = $('level-ticks');
+    ticks.replaceChildren();
+    if (discrete) {
+        // Limit labels, not classes, to avoid overlapping text.
+        const stride = Math.max(1, Math.ceil(count / 8));
+        for (let i = stride; i < count; i += stride) {
+            if (i * levelSettings.delta / (hi - lo) > 0.94) continue;
+            const tick = document.createElement('span');
+            tick.style.left = `${100 * i * levelSettings.delta / (hi - lo)}%`;
+            tick.textContent = Number((lo + i * levelSettings.delta).toPrecision(5));
+            ticks.append(tick);
+        }
+    }
+}
+
+function mappedValues(values) {
+    if (levelSettings.mode === 'continuous') return Float32Array.from(values, v => Math.max(levelSettings.lo, Math.min(levelSettings.hi, v)));
+    const { lo, delta, count } = levelSettings;
+    // Map to bin centres; the final bin may be narrower than delta.
+    return Float32Array.from(values, v => Math.max(0, Math.min(count - 1,
+        Math.floor((v - lo) / delta))) + 0.5);
+}
+
+function createLookupTable(create, values) {
+    const [lo, hi] = displayRange(values);
+    const lut = create('vtkLookupTable');
+    applyPalette(lut, values);
+    return { lut, lo: levelSettings.mode === 'discrete' ? 0 : lo,
+        hi: levelSettings.mode === 'discrete' ? levelSettings.count : hi };
+}
+
+function refreshScalars(refreshPalette = true) {
+    const values = mappedValues(rawValues);
+    if (typeof activeScalars.setValue === 'function') {
+        for (let i = 0; i < values.length; i++) activeScalars.setValue(i, values[i]);
+        activeScalars.modified();
+    } else {
+        // Some WASM builds do not expose setValue. Replace only the scalar array.
+        const next = session.typedArrayInterface.toVTKAoSArray(values, 1, 'Values');
+        activePoly.getCellData().setScalars(next);
+        objects.splice(objects.indexOf(activeScalars), 1, next);
+        activeScalars.$delete();
+        activeScalars = next;
+    }
+    activePoly.modified();
+    if (!refreshPalette) return;
+    applyPalette(activeLut);
+    const [lo, hi] = displayRange(rawValues);
+    activeMapper.setScalarRange(levelSettings.mode === 'discrete' ? 0 : lo,
+        levelSettings.mode === 'discrete' ? levelSettings.count : hi);
+}
+
+window.updateScalars = async function(values) {
+    rawValues = new Float32Array(values);
+    initializeLevels(rawValues);
+    refreshScalars(false);
+    await win.render();
+};
+
+function levelInputs() {
+    const mode = $('level-mode').value;
+    $('level-delta').disabled = mode !== 'discrete';
+}
+
+function resetLevels() {
+    levelSettings = { mode: $('level-mode').value, pending: true };
+    levelInputs();
+}
+
+// Recalculate and immediately apply levels using the current raw data slice.
+async function autoLevels() {
+    if (busy || !rawValues || !activeLut) return;
+    stopPlayback();
+    busy = true;
+    try {
+        levelSettings = { mode: $('level-mode').value, pending: true };
+        initializeLevels(rawValues);
+        refreshScalars();
+        await win.render();
+    } catch (error) { report(error); }
+    finally { busy = false; scheduleCanvasResize(); }
+}
+
+async function applyLevels() {
+    if (busy || !rawValues) return;
+    stopPlayback();
+    const mode = $('level-mode').value;
+    const lo = $('level-min').valueAsNumber, hi = $('level-max').valueAsNumber;
+    const delta = $('level-delta').valueAsNumber;
+    const count = Math.ceil((hi - lo) / delta - 1e-10);
+    if (!Number.isFinite(lo) || !Number.isFinite(hi) || hi <= lo) {
+        log('Levels: maximum must be greater than minimum.'); return;
+    }
+    if (mode === 'discrete' && (!Number.isFinite(delta) || delta <= 0 || count < 1 || count > 1024)) {
+        log('Levels: choose a positive delta giving 1–1024 classes.'); return;
+    }
+    levelSettings = { mode, lo, hi, delta, count };
+    busy = true;
+    try { refreshScalars(); await win.render(); }
+    catch (error) { report(error); }
+    finally { busy = false; scheduleCanvasResize(); }
+}
+
+// Read the actual VTK color schemes exposed by the WASM runtime.
+function loadVTKPalettes() {
+    if (typeof vtk.vtkColorSeries !== 'function') {
+        log('vtkColorSeries is not exposed by this WASM build.');
+        return;
+    }
+    const series = vtk.vtkColorSeries();
+    const selected = $('palette').value;
+    try {
+        for (let i = 0; i < series.getNumberOfColorSchemes(); i++) {
+            series.setColorScheme(i);
+            const name = series.getColorSchemeName();
+            const rgb = [];
+            for (let j = 0; j < series.getNumberOfColors(); j++) {
+                const color = series.getColor(j);
+                rgb.push([0, 1, 2].map(k => Number(color[k] ?? color.get?.(k))));
+            }
+            if (rgb.length < 2 || !rgb.flat().every(Number.isFinite)) continue;
+            const key = `VTK:${i}`;
+            palettes.set(key, rgb);
+            $('vtk-palettes').append(new Option(name, key));
+        }
+    } finally {
+        series.$delete();
+        $('palette').value = selected;
+    }
+    log(`VTK palettes: ${$('vtk-palettes').children.length}`);
+}
+
+// Nicopal is installed in Pyodide; no palette approximation is used.
+async function loadPalettes() {
+    await py.loadPackage(['micropip', 'matplotlib']);
+    await py.runPythonAsync("import micropip\nawait micropip.install('nicopal')");
+    const names = ['Arsenic','Boron','Carbon','Caesium','Chlorine','Iodine','Iridium','Krypton','Magnesium','Manganese','Neon','Nitrogen','Oxygen','Radium','Selenium','Silver','Tin','Uranium','Xenon','Zinc','Cobalt','Hydrogen','Iron','Mercury','Nickel','Osmium','Rubidium','Silicon','Sulfur','Vanadium','Lithium','Sodium'];
+    py.globals.set('palette_names_json', JSON.stringify(names));
+    const data = JSON.parse(await py.runPythonAsync(`
+import json
+import nicopal as ncp
+json.dumps({name: [[int(h[i:i+2],16) for i in (1,3,5)] for h in ncp.pal_hex(name, N=256)] for name in json.loads(palette_names_json)})
+`));
+    const selected = $('palette').value;
+    for (const [name, rgb] of Object.entries(data)) {
+        palettes.set(name, rgb);
+        $('nicopal-palettes').append(new Option(name, name));
+    }
+    $('palette').value = selected;
+}
+
+// Coastlines are fetched only on demand and cached in browser memory.
+async function updateContinents() {
+    if (coastActor) removeActor(coastActor);
+    if (!$('continents').checked) return;
+    const projection = $('projection').value;
+    const filename = $('coastfile').value;
+    const key = `${filename}:${projection}:${meshRadius}`;
+    if (coastActor && coastKey === key) {
+        addActor(coastActor);
+        return;
+    }
+    if (!coastCache.has(filename)) {
+        log(`Loading coastline: ${filename}`);
+        const response = await fetch(`../continents/${filename}`);
+        if (!response.ok) throw Error(`Cannot load ${filename}`);
+        coastCache.set(filename, new Uint8Array(await response.arrayBuffer()));
+    }
+    py.FS.writeFile('/coast.nc', coastCache.get(filename));
+    py.globals.set('coast_projection', projection);
+    const paths = JSON.parse(await py.runPythonAsync('coastlines("/coast.nc", coast_projection)'));
+    const fresh = [];
+    const create = name => { const o = vtk[name](); fresh.push(o); return o; };
+    const points = create('vtkPoints');
+    const lines = create('vtkCellArray');
+    const xyz = [];
+    let index = 0;
+    for (const path of paths) {
+        lines.insertNextCell(path.length);
+        for (const [x,y,z] of path) {
+            const r = meshRadius * 1.002;
+            xyz.push(...(projection === 'sphere' ? [x*r,y*r,z*r] : [x,y,0.01]));
+            lines.insertCellPoint(index++);
+        }
+    }
+    const array = session.typedArrayInterface.toVTKAoSArray(new Float32Array(xyz), 3, 'Coastlines');
+    fresh.push(array);
+    points.setData(array);
+    const poly = create('vtkPolyData');
+    poly.setPoints(points);
+    poly.setLines(lines);
+    const mapper = create('vtkPolyDataMapper');
+    mapper.setInputData(poly);
+    mapper.scalarVisibilityOff();
+    const next = create('vtkActor');
+    next.setMapper(mapper);
+    next.setPickable(false);
+    next.getProperty().setColor(...pickerRGB('coast-color'));
+    next.getProperty().setAmbient(1);
+    next.getProperty().setDiffuse(0);
+    if (coastActor) removeActor(coastActor);
+    for (const object of coastObjects.reverse()) object.$delete();
+    coastObjects = fresh;
+    coastActor = next;
+    coastKey = key;
+    if ($('continents').checked) addActor(coastActor);
+}
+
+function createBoundaryActor(create, fresh, count, n, projection, xyz, offsetMultiplier = 1) {
+    // Closed polylines preserve native cell edges, not triangulation edges.
+    const lines = create('vtkCellArray');
+    for (let i = 0; i < count; i++) {
+        lines.insertNextCell(n + 1);
+        for (let j = 0; j < n; j++) {
+            lines.insertCellPoint(i * n + j);
+        }
+        lines.insertCellPoint(i * n);
+    }
+    const poly = create('vtkPolyData');
+    // Slight geometric offset prevents depth conflicts with the surface.
+    const edgePoints = create('vtkPoints');
+    const coordinates = new Float32Array(xyz);
+    if (projection === 'sphere') {
+        for (let i = 0; i < coordinates.length; i++) coordinates[i] *= 1 + 0.0001 * offsetMultiplier;
+    } else {
+        for (let i = 2; i < coordinates.length; i += 3) coordinates[i] += 0.001 * offsetMultiplier;
+    }
+    const array = session.typedArrayInterface.toVTKAoSArray(coordinates, 3, 'Boundary points');
+    fresh.push(array);
+    edgePoints.setData(array);
+    poly.setPoints(edgePoints);
+    poly.setLines(lines);
+    const mapper = create('vtkPolyDataMapper');
+    mapper.setInputData(poly);
+    mapper.scalarVisibilityOff();
+    const result = create('vtkActor');
+    result.setMapper(mapper);
+    const property = result.getProperty();
+    property.setColor(...pickerRGB('bounds-color'));
+    property.setAmbient(1);
+    property.setDiffuse(0);
+    property.setLineWidth(1);
+    result.setPickable(false);
+    return result;
+}
+
+// Entry point called by Python after CF grid extraction and projection.
+window.drawMesh = async function (xyz, values, n, projection, originalIndices, domainJSON) {
+    const fresh = [];
+    const create = name => {
+        const object = vtk[name]();
+        fresh.push(object);
+        return object;
+    };
+    try {
+        const points = create('vtkPoints');
+        const cells = create('vtkCellArray');
+        const poly = create('vtkPolyData');
+        const tai = session.typedArrayInterface;
+        const coordinates = projection === 'sphere'
+            ? liftSphericalMesh(xyz, n)
+            : new Float32Array(xyz);
+        meshRadius = projection === 'sphere' ? Math.hypot(...coordinates.slice(0, 3)) : 1;
+        const coords = tai.toVTKAoSArray(coordinates, 3, 'Points');
+        fresh.push(coords);
+        points.setData(coords);
+        for (let i = 0; i < values.length; i++) {
+            cells.insertNextCell(n);
+            for (let j = 0; j < n; j++) cells.insertCellPoint(i * n + j);
+        }
+        poly.setPoints(points);
+        poly.setPolys(cells);
+        initializeLevels(values);
+        const scalars = tai.toVTKAoSArray(mappedValues(values), 1, 'Values');
+        fresh.push(scalars);
+        poly.getCellData().setScalars(scalars);
+        const { lut, lo, hi } = createLookupTable(create, values);
+        const mapper = create('vtkPolyDataMapper');
+        mapper.setInputData(poly);
+        mapper.setScalarModeToUseCellData();
+        mapper.setLookupTable(lut);
+        mapper.setScalarRange(lo, hi);
+        const next = create('vtkActor');
+        next.setMapper(mapper);
+        next.getProperty().setAmbient(1);
+        next.getProperty().setDiffuse(0);
+        next.getProperty().edgeVisibilityOff();
+        const nextBoundary = createBoundaryActor(create, fresh, values.length, n, projection, coordinates);
+
+        // Replace the previous scene only after the new mesh is ready.
+        if (pickActor) { removeActor(pickActor); for (const o of pickObjects.reverse()) o.$delete(); pickObjects = []; pickActor = null; }
+        pickCoordinates = coordinates; pickIndices = new Int32Array(originalIndices); pickVertices = n;
+        if (actor) removeActor(actor);
+        if (boundaryActor && boundariesAdded) removeActor(boundaryActor);
+        boundariesAdded = false;
+        actor = next;
+        activeLut = lut;
+        activeScalars = scalars;
+        activePoly = poly;
+        activeMapper = mapper;
+        rawValues = new Float32Array(values);
+        geometryChanged = true;
+        boundaryActor = nextBoundary;
+        const domainInfo=JSON.parse(domainJSON);
+        const nextKey=JSON.stringify([projection,domainInfo]);
+        const resetNavigation=lastProjection!==projection || navigationKey!==nextKey;
+        if(resetNavigation && coastActor) { removeActor(coastActor); }
+        if(resetNavigation && projection==='linear') {
+            lastProjection='linear';
+            interactor.setInteractorStyle(imageStyle);
+            navigation.configure(domainInfo.bounds,domainInfo.periodic);
+        }
+        navigationKey=nextKey;
+        addActor(actor,projection==='linear' && navigation.periodic);
+        updateGlobe(projection);
+        globeActor.getProperty().setRepresentationToSurface();
+        if(projection!=='linear') { if ($("edges").checked) { addActor(boundaryActor,false); boundariesAdded=true; } } else updateBoundaries();
+        for (const object of objects.reverse()) object.$delete();
+        objects = fresh;
+        synchronizeCanvas();
+        if (lastProjection !== projection) {
+            interactor.setInteractorStyle(projection === 'sphere' ? cameraStyle : imageStyle);
+            const camera = renderer.getActiveCamera();
+            camera.setFocalPoint(0, 0, 0);
+            camera.setPosition(...(projection === 'sphere' ? [3, 0, 0] : [0, 0, 400]));
+            camera.setViewUp(...(projection === 'sphere' ? [0, 0, 1] : [0, 1, 0]));
+            camera.parallelProjectionOn();
+            renderer.resetCamera();
+            lastProjection = projection;
+        }
+        refreshAxes();
+        renderer.resetCameraClippingRange();
+        applyBackground();
+        await win.render();
+        // Reveal the canvas only when the first data scene is ready.
+        $('viewport').classList.add('render-ready');
+    } catch (error) {
+        if (objects !== fresh) {
+            for (const object of fresh.reverse()) object.$delete();
+        }
+        throw error;
+    }
+};
+
+async function update(animation = false, operationRequest = false) {
+    if (busy || !ready || !variables.length) return;
+    while (resizing) await new Promise(resolve => requestAnimationFrame(resolve));
+    if (busy) return;
+    busy = true;
+    // Keep controls visually stable during playback.
+    frameBusy = animation;
+    if (!animation) $('controls').disabled = true;
+    try {
+        const variable = variables[$('variable').selectedIndex];
+        const indices = {};
+        for (const input of $('axes').querySelectorAll('input')) {
+            if (input.dataset.axis) {
+                indices[input.dataset.axis] = Number(input.value);
+            }
+        }
+        py.globals.set('selected', variable.name);
+        py.globals.set('indices_json', JSON.stringify(indices));
+        py.globals.set('projection', $('projection').value);
+        geometryChanged = false;
+        py.globals.set('op_expression', operation);
+        py.globals.set('op_units', outputUnits);
+        const info = JSON.parse(await py.runPythonAsync(
+            'await display(selected, indices_json, projection, op_expression, op_units)'
+        ));
+        if (geometryChanged) {
+            try { await updateContinents(); renderer.resetCameraClippingRange(); await win.render(); } catch (error) { report(error); }
+        }
+        $('title').textContent = variable.label && variable.label !== variable.name
+            ? `${variable.label} [${variable.name}]` : variable.name;
+        $('slice-title').textContent = (operation === 'var = var' ? [] : ['Operation: ' + operation]).concat(variable.axes.map(axis => {
+            if (reducedAxes.includes(axis.name)) return `${axis.name}: reduced`; 
+            const index = selectedAxes[axis.name] ?? indices[axis.name] ?? 0;
+            return `${axis.name}: ${axisDescription(axis, index)}${Object.hasOwn(selectedAxes, axis.name) ? " (selected)" : ""}`;
+        })).join('\n');
+        $('units').textContent = info.units;
+        displayed = {variable, indices, units: info.units, reduced: [...reducedAxes], selected: {...selectedAxes}};
+        if (picked && picked.name !== variable.name) clearPick();
+        if (picked) {
+            if (geometryChanged) { highlightCell(pickedIndex(picked.flat)); await win.render(); }
+            pickedStatus();
+        } else log(`${info.cells.toLocaleString()} valid cells`);
+        return true;
+    } catch (error) {
+        stopPlayback();
+        if (operationRequest) reportOperation(error);
+        else report(error);
+        return false;
+    } finally {
+        busy = false;
+        frameBusy = false;
+        if (!animation) $('controls').disabled = false;
+        if (!animation) scheduleCanvasResize();
+    }
+}
+
+// Display one-based indices while keeping zero-based NetCDF slicing.
+function axisDescription(axis, index) {
+    const physical = axis.labels?.[index];
+    return `${index + 1}/${axis.size}${physical ? ` — ${physical}` : ''}`;
+}
+
+function stopPlayback() {
+    playGeneration++;
+    if (activePlayer) activePlayer.textContent = 'Play';
+    activePlayer = null;
+}
+
+// Only one dimension plays at a time; wait for each render before advancing.
+async function togglePlayback(input, button, speed, repeat) {
+    if (activePlayer === button) { stopPlayback(); return; }
+    stopPlayback();
+    activePlayer = button;
+    const generation = ++playGeneration;
+    button.textContent = 'Pause';
+    let direction = 1;
+    while (activePlayer === button && generation === playGeneration && input.isConnected) {
+        const started = performance.now();
+        if (!busy) {
+            const min = Number(input.min), max = Number(input.max);
+            let next = Number(input.value) + direction;
+            if (next > max || next < min) {
+                if (repeat.value === 'once') break;
+                if (repeat.value === 'back') {
+                    direction = -direction;
+                    next = Number(input.value) + direction;
+                } else {
+                    direction = 1;
+                    next = min;
+                }
+            }
+            input.value = next;
+            input.oninput();
+            await update(true);
+        }
+        if (generation !== playGeneration) break;
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, 1000 / Number(speed.value) - (performance.now() - started))));
+    }
+    if (generation === playGeneration) stopPlayback();
+}
+
+function axes(preserve = false) {
+    stopPlayback();
+    const root = $('axes');
+    const old = Object.fromEntries([...root.querySelectorAll('input[data-axis]')].map(input => [input.dataset.axis, input.value]));
+    root.replaceChildren();
+    const available = variables[$('variable').selectedIndex]?.axes || [];
+
+    // Reserve permanent slots for time and vertical dimensions.
+    const slots = [
+        ['Time dimension', available.find(axis => axis.kind === 'time')],
+        ['Vertical dimension', available.find(axis => axis.kind === 'vertical')]
+    ];
+    const assigned = new Set(slots.map(([, axis]) => axis?.name));
+    for (const axis of available) {
+        if (!assigned.has(axis.name)) slots.push([axis.name, axis]);
+    }
+
+    for (const [title, axis] of slots) {
+        const label = document.createElement('label');
+        const input = document.createElement('input');
+        input.type = 'range';
+        input.className = 'form-range';
+        input.min = 0;
+        input.max = axis ? Math.max(0, axis.size - 1) : 1;
+        const reduced = axis && reducedAxes.includes(axis.name);
+        const selected = axis && Object.hasOwn(selectedAxes, axis.name);
+        input.value = selected ? selectedAxes[axis.name] : preserve && axis ? (old[axis.name] ?? 0) : 0;
+        input.disabled = !axis || axis.size <= 1 || reduced || selected;
+        input.setAttribute('aria-label', title);
+        if (axis) input.dataset.axis = axis.name;
+        label.textContent = axis ? `${title} (${axis.name})` : title;
+        const value = document.createElement('span');
+        value.className = 'axis-value';
+        label.append(value);
+        const updateLabel = () => {
+            value.textContent = reduced ? 'Reduced' : axis ? axisDescription(axis, Number(input.value)) + (selected ? ' — Selected' : '') : '—';
+        };
+        updateLabel();
+        input.oninput = updateLabel;
+        input.onchange = () => { stopPlayback(); update(); };
+        root.append(label, input);
+        if (['Time dimension', 'Vertical dimension'].includes(title) && axis?.size > 1 && !reduced && !selected) {
+            const player = document.createElement('div');
+            player.className = 'time-player';
+            player.innerHTML = `<button type="button" class="btn btn-outline-primary btn-sm">Play</button>
+                <select class="form-select form-select-sm" aria-label="${title}: frames per second">
+                    <option value="1">1 fps</option><option value="2" selected>2 fps</option>
+                    <option value="5">5 fps</option><option value="10">10 fps</option>
+                </select>
+                <select class="form-select form-select-sm" aria-label="${title}: repeat mode">
+                    <option value="once">Once</option>
+                    <option value="loop" selected>Loop</option>
+                    <option value="back">Loop back</option>
+                </select>`;
+            root.append(player);
+            const button = player.querySelector('button');
+            const [speed, repeat] = player.querySelectorAll('select');
+            button.onclick = () => togglePlayback(input, button, speed, repeat);
+        }
+    }
+}
+
+async function load(file) {
+    clearPick(); displayed = null;
+    if (!file || !ready || busy) return;
+    stopPlayback();
+    resetOperation();
+    resetLevels();
+    busy = true;
+    $('controls').disabled = true;
+    log(`Reading ${file.name}…`);
+    try {
+        // The file stays in the browser's virtual filesystem.
+        await py.runPythonAsync('import viewer\nif viewer.nc is not None: viewer.nc.close()\nviewer.nc = None');
+        if (py.FS.analyzePath('/input.nc').exists) py.FS.unlink('/input.nc');
+        py.FS.writeFile('/input.nc', new Uint8Array(await file.arrayBuffer()));
+        variables = JSON.parse(await py.runPythonAsync("open_file('/input.nc')"));
+        $('filename').textContent = file.name;
+        $('filename').title = file.name;
+        $('variable').replaceChildren();
+        for (const variable of variables) {
+            const option = document.createElement('option');
+            option.textContent = `${variable.name} — ${variable.label}`;
+            $('variable').append(option);
+        }
+        if (!variables.length) throw Error('No supported CF cell variable found');
+        axes();
+        lastProjection = undefined;
+    } catch (error) {
+        variables = [];
+        report(error);
+    } finally {
+        busy = false;
+        $('controls').disabled = !variables.length;
+    }
+    await update();
+}
+
+// Resize the sidebar without touching the camera or canvas attributes.
+function bindSplitter() {
+    const splitter = $('splitter');
+    const main = splitter.parentElement;
+    const aside = main.querySelector('aside');
+    function setWidth(width) {
+        const maximum = Math.max(240, Math.min(560, main.clientWidth - 340));
+        const size = Math.round(Math.max(240, Math.min(maximum, width)));
+        main.style.setProperty('--sidebar-width', `${size}px`);
+        splitter.setAttribute('aria-valuemax', maximum);
+        splitter.setAttribute('aria-valuenow', size);
+    }
+    splitter.addEventListener('pointerdown', event => {
+        if (!ready || event.button !== 0) return;
+        event.preventDefault();
+        splitter.setPointerCapture(event.pointerId);
+        const start = event.clientX;
+        const width = aside.getBoundingClientRect().width;
+        const move = e => setWidth(width + e.clientX - start);
+        const stop = () => {
+            splitter.removeEventListener('pointermove', move);
+            splitter.removeEventListener('lostpointercapture', stop);
+        };
+        splitter.addEventListener('pointermove', move);
+        splitter.addEventListener('lostpointercapture', stop);
+    });
+    splitter.addEventListener('keydown', event => {
+        if (!ready || !['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setWidth(aside.getBoundingClientRect().width + (event.key === 'ArrowRight' ? 16 : -16));
+    });
+    window.addEventListener('resize', () => {
+        if (window.innerWidth > 650) setWidth(aside.getBoundingClientRect().width);
+    });
+}
+
+function bindEvents() {
+    $('operations-help').addEventListener('click', () => {
+        $('operations-help-dialog').showModal();
+    });
+    // Clear only the displayed message, without changing application state.
+    $('clear-status').addEventListener('click', () => {
+        $('status').textContent = '';
+        $('status').scrollTop = 0;
+    });
+    bindSplitter();
+    // Do not toggle fieldset.disabled on every frame. Block conflicting edits
+    // only while a frame is in flight; Pause remains available.
+    for (const type of ['pointerdown', 'click', 'keydown', 'wheel', 'input', 'change']) {
+        $('controls').addEventListener(type, event => {
+            if (!frameBusy || event.target === activePlayer) return;
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }, true);
+    }
+    $('drop').onclick = () => {
+        if (ready && !busy) $('file').click();
+    };
+    // Prevent the browser from navigating to a dropped file during startup.
+    for (const type of ['dragover', 'drop']) {
+        document.addEventListener(type, event => {
+            if (!ready && event.dataTransfer?.types.includes('Files')) {
+                event.preventDefault();
+            }
+        });
+    }
+    $('file').onchange = event => load(event.target.files[0]);
+    $('drop').ondragover = event => {
+        event.preventDefault();
+        $('drop').classList.add('hover');
+    };
+    $('drop').ondragleave = () => $('drop').classList.remove('hover');
+    $('drop').ondrop = event => {
+        event.preventDefault();
+        $('drop').classList.remove('hover');
+        load(event.dataTransfer.files[0]);
+    };
+    $('variable').onchange = () => { resetOperation(); resetLevels(); axes(); update(); };
+    $('estimate-operation').onclick = () => changeOperation(false);
+    $('apply-operation').onclick = () => changeOperation(true);
+    $('reset-operation').onclick = () => { if (!busy) { resetOperation(); resetLevels(); axes(); update(); } };
+    for (const id of ['expression','output-units']) for (const type of ['keydown','keyup']) $(id).addEventListener(type, e => e.stopPropagation());
+    $('level-mode').onchange = levelInputs;
+    $('apply-levels').onclick = applyLevels;
+    $('auto-levels').onclick = autoLevels;
+    $('projection').onchange = () => { stopPlayback(); update(); };
+    $('edges').onchange = async () => {
+        updateBoundaries();
+        if (win) await win.render();
+    };
+    $('palette').onchange = $('reverse').onchange = async () => {
+        const key = `${$('palette').value}:${$('reverse').checked}`;
+        if (!activeLut || key === renderedPaletteKey) return;
+        applyPalette(activeLut);
+        log(`Palette: ${$('palette').selectedOptions[0].textContent}`);
+        await win.render();
+    };
+    // Keep select keyboard events away from VTK's global shortcuts.
+    for (const type of ['keydown', 'keyup', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'wheel']) {
+        $('palette').addEventListener(type, event => event.stopPropagation());
+    }
+    $('continents').onchange = $('coastfile').onchange = async () => {
+        if (busy) return;
+        busy = true;
+        $('controls').disabled = true;
+        try { await updateContinents(); renderer.resetCameraClippingRange(); await win.render(); }
+        catch (error) { report(error); }
+        finally { busy = false; $('controls').disabled = false; scheduleCanvasResize(); }
+    };
+    for (const id of ['coast-color', 'bounds-color', 'background-color']) {
+        // Apply the chosen color once the native picker commits its value.
+        $(id).addEventListener('change', async () => {
+            try { await updateDisplayColors(); }
+            catch (error) { report(error); }
+        });
+        $(id).addEventListener('keydown', event => event.stopPropagation());
+        $(id).addEventListener('keyup', event => event.stopPropagation());
+    }
+    $('reset').onclick = async () => {
+        if(lastProjection==='linear') navigation.reset(); else renderer.resetCamera();
+        await win.render();
+    };
+    for(const id of ['geo-axes','graticule']) $(id).onchange=async()=>{refreshAxes();await win.render();};
+    $('vtk-canvas').onpointerdown = () => $('vtk-canvas').focus();
+    // Capture Shift-click before the VTK interactor starts a camera gesture.
+    const canvas = $('vtk-canvas');
+    let pickGesture = false;
+    canvas.addEventListener('pointerdown', event => {
+        if (event.button !== 0 || !event.shiftKey) return;
+        pickGesture = true; event.preventDefault(); event.stopImmediatePropagation();
+        pickCell(event);
+    }, true);
+    for (const type of ['pointerup', 'pointercancel']) canvas.addEventListener(type, event => {
+        if (!pickGesture) return;
+        pickGesture = false; event.preventDefault(); event.stopImmediatePropagation();
+    }, true);
+}
+
+async function initialize() {
+    log('Loading Pyodide…');
+    py = await loadPyodide();
+    log('Loading NumPy and netCDF4…');
+    await py.loadPackage(['numpy', 'netcdf4']);
+    log('Loading VTK.wasm…');
+    const runtime = await vtkwasm.loadAsync({
+        url: 'https://raw.githack.com/Kitware/vtk-wasm/dist/latest/vtk-wasm32-emscripten.tar.gz',
+        rendering: 'webgl'
+    });
+    session = runtime.createStandaloneSession();
+    vtk = session.vtk;
+    const selector = session.registerCanvas('!vtk-canvas', $('vtk-canvas'));
+    renderer = vtk.vtkRenderer();
+    applyBackground();
+    interactor = vtk.vtkWebAssemblyRenderWindowInteractor();
+    interactor.setCanvasSelector(selector);
+    cameraStyle = vtk.vtkInteractorStyleTrackballCamera();
+    imageStyle = vtk.vtkInteractorStyleImage();
+    interactor.setInteractorStyle(cameraStyle);
+    win = vtk.vtkWebAssemblyOpenGLRenderWindow();
+    win.setCanvasSelector(selector);
+    win.setInteractor(interactor);
+    win.addRenderer(renderer);
+    createGlobe();
+    navigation=createNavigation({canvas:$('vtk-canvas'),renderer,render:()=>win.render(),enabled:()=>ready&&lastProjection==='linear',changed:refreshAxes,blocked:()=>busy||resizing});
+    // Wait for layout before the first render, then synchronize again
+    // after the interactor has installed its browser event handlers.
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    synchronizeCanvas();
+    await win.render();
+    interactor.start();
+    // Keep the framebuffer in the same color space as the CSS placeholder.
+    if (typeof win.setUseSRGBColorSpace === 'function') {
+        win.setUseSRGBColorSpace(false);
+    }
+    applyBackground();
+    lastViewportWidth = 0;
+    lastViewportHeight = 0;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    synchronizeCanvas();
+    await win.render();
+    // Observe the layout container, not the canvas modified by VTK.
+    viewportObserver = new ResizeObserver(scheduleCanvasResize);
+    viewportObserver.observe($('viewport'));
+    window.addEventListener('resize', scheduleCanvasResize);
+    for (const name of ['grid.py', 'operations.py', 'viewer.py']) {
+        const response = await fetch('python/' + name);
+        if (!response.ok) throw Error('Cannot fetch ' + name);
+        py.FS.writeFile('/' + name, await response.text());
+    }
+    await py.runPythonAsync("import sys\nsys.path.insert(0,'/')\nfrom viewer import *");
+    try { loadVTKPalettes(); } catch (error) { log(`VTK palettes: ${error}`); }
+    log('Loading Nicopal…');
+    try { await loadPalettes(); } catch (error) { log(`Nicopal unavailable: ${error}`); }
+    ready = true;
+    $('app-header').inert = false;
+    $('app-main').inert = false;
+    $('startup-overlay').hidden = true;
+    $('drop').inert = false;
+    $('drop').setAttribute('aria-disabled', 'false');
+    $('file').disabled = false;
+    $('viewport').inert = false;
+    $('viewport').setAttribute('aria-disabled', 'false');
+    scheduleCanvasResize();
+    log('Ready — drop a netCDF file.');
+}
+
+axes();
+bindEvents();
+// Block VTK keyboard and pointer shortcuts until initialization completes.
+for (const type of ['keydown', 'keyup', 'pointerdown', 'wheel']) {
+    window.addEventListener(type, event => {
+        if (!ready) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+        }
+    }, { capture: true, passive: false });
+}
+try {
+    await initialize();
+} catch (error) {
+    report(error);
+    $('startup-spinner').hidden = true;
+    $('startup-status').textContent += ' — Reload the page to retry.';
+}

@@ -1,0 +1,228 @@
+/* The page owns the layout; VTK only owns the drawing buffer. */
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; }
+body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    font: 15px system-ui;
+    color: #243345;
+    background: #f4f6f8;
+}
+header {
+    flex: none;
+    padding: 18px 24px;
+    background: white;
+    border-bottom: 1px solid #ccd5df;
+    font-size: 21px;
+    font-weight: 600;
+}
+main {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    --sidebar-width: 340px;
+    grid-template-columns: minmax(0, min(var(--sidebar-width), 55%)) 10px minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    gap: 6px;
+    padding: 18px;
+}
+aside, section {
+    min-width: 0;
+    min-height: 0;
+    background: white;
+    padding: 16px;
+    border: 1px solid #d5dde5;
+    border-radius: 8px;
+}
+aside { overflow: auto; overflow-wrap: anywhere; }
+fieldset { min-width: 0; margin: 0; }
+#drop {
+    border: 2px dashed #8295a9;
+    padding: 24px 12px;
+    text-align: center;
+    cursor: pointer;
+}
+#drop.hover { background: #e2eef8; }
+label { display: block; margin: 14px 0 5px; }
+select, input[type=range] { width: 100%; min-width: 0; }
+section {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr) 164px;
+    gap: 8px;
+    overflow: hidden;
+}
+/* Absolute positioning and size containment prevent canvas feedback. */
+#viewport {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    contain: strict;
+    background: #606060;
+}
+#vtk-canvas {
+    position: absolute !important;
+    inset: 0 !important;
+    display: block !important;
+    width: 100% !important;
+    height: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: 0 !important;
+    outline: none;
+    touch-action: none;
+}
+/* Reserve the same footer space before and after loading a dataset. */
+#viewer-footer {
+    min-width: 0;
+    display: grid;
+    grid-template-rows: 24px 72px 14px 14px 22px;
+    gap: 4px;
+    overflow: hidden;
+}
+#title { text-align: left; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#legend {
+    background: linear-gradient(to right, #313695, #74add1, #ffffbf, #f46d43, #a50026);
+}
+#range { display: flex; justify-content: space-between; gap: 8px; overflow: hidden; }
+#units { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#status { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+button { margin-top: 12px; padding: 7px; }
+small { color: #536579; }
+@media (max-width: 650px) {
+    main { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(100px, 30%) minmax(0, 1fr); padding: 8px; gap: 8px; }
+    header { padding: 8px 12px; }
+    aside, section { padding: 8px; }
+}
+
+/* Bootstrap controls must not change the viewport layout. */
+header.navbar { justify-content: flex-start; gap: 8px; padding-left: 12px; }
+.form-check-input { margin-right: 5px; }
+#drop { border-radius: .5rem; }
+#filename { margin-top: .75rem; min-height: 1.5em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Reserve space for the current status message. */
+#status { height: calc(7 * 19.5px + 14px); line-height: 19.5px; box-sizing: border-box; overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; }
+
+/* Keep the startup lock visible without changing the layout. */
+#drop[aria-disabled="true"] { opacity: .5; cursor: wait; }
+#axes label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#axes input[type="range"] { display: block; }
+
+/* Keep color pickers aligned with their corresponding controls. */
+.color-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 10px;
+}
+.color-row label { margin: 0; }
+.color-row input[type="color"] {
+    flex: none;
+    width: 42px;
+    height: 30px;
+    padding: 3px;
+}
+
+/* The splitter changes only the CSS layout; the existing observer resizes VTK. */
+#splitter { cursor: col-resize; touch-action: none; background: #d5dde5; border-radius: 5px; }
+#splitter:hover, #splitter:focus-visible { background: #8295a9; }
+#slice-title { margin: 0; font-size: 13px; overflow: auto; line-height: 16px; text-align: left; white-space: pre; }
+#axes label { white-space: normal; min-height: 40px; margin-top: 10px; }
+.axis-value { display: block; font-size: 12px; color: #536579; }
+@media (max-width: 650px) { #splitter { display: none; } }
+
+/* Keep the CSS placeholder visible until the first data scene is rendered. */
+#vtk-canvas { background: transparent !important; visibility: hidden !important; }
+#viewport.render-ready #vtk-canvas { visibility: visible !important; }
+
+/* Independent native disclosure panels with Bootstrap styling. */
+.viewer-accordion > summary {
+    cursor: pointer;
+    list-style: none;
+    padding: .65rem .75rem;
+    font-size: .9rem;
+    font-weight: 600;
+}
+.viewer-accordion > summary::-webkit-details-marker { display: none; }
+.viewer-accordion:not([open]) > summary {
+    background: var(--bs-accordion-bg);
+    color: var(--bs-accordion-color);
+    box-shadow: none;
+}
+.viewer-accordion:not([open]) > summary::after { transform: none; }
+.viewer-accordion[open] > summary::after { transform: var(--bs-accordion-btn-icon-transform); }
+.viewer-accordion .accordion-body { padding: .5rem .75rem .75rem; }
+
+/* Compact temporal player and discrete legend labels. */
+.time-player { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-bottom: .5rem; }
+.time-player select { width: auto; }
+.time-player label { margin: 0; white-space: nowrap; }
+#level-ticks { position: relative; height: 0; font-size: 10px; }
+#level-ticks:not(:empty) { height: 14px; }
+#level-ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+
+.time-player button { margin-top: 0; }
+
+/* Block the entire application until startup resources are ready. */
+#startup-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 10000;
+    background: rgba(25, 30, 36, 0.72);
+    display: grid;
+    place-items: center;
+    cursor: wait;
+}
+#startup-overlay[hidden], #startup-spinner[hidden] { display: none; }
+.startup-message {
+    color: white;
+    text-align: center;
+    padding: 24px;
+    max-width: 90%;
+    overflow-wrap: anywhere;
+}
+#startup-status { margin-top: 12px; }
+
+/* Keep the clear button within the existing status heading height. */
+.status-header { position: relative; }
+#clear-status {
+    position: absolute;
+    top: 0;
+    right: 0;
+    margin: 0;
+    padding: 0 4px;
+    border: 0;
+    background: transparent;
+    color: #6c757d;
+    font-size: 20px;
+    line-height: 19px;
+    cursor: pointer;
+}
+#clear-status:hover { color: #212529; }
+#clear-status:focus-visible { outline: 2px solid #0d6efd; border-radius: 2px; }
+
+/* Allow manual vertical resizing without changing the VTK viewport. */
+#status {
+    resize: vertical;
+    min-height: 48px;
+    max-height: 65vh;
+    border: 1px solid #dee2e6;
+    border-radius: .375rem;
+    padding: 6px 8px;
+    background: white;
+}
+#operations-help-dialog { width: min(680px, 90vw); max-height: 85vh; overflow: auto; border: 1px solid #ccd5df; border-radius: 8px; padding: 20px; color: #243345; }
+#operations-help-dialog::backdrop { background: rgba(0,0,0,.4); }
+#operations-help-dialog pre { background: #f4f6f8; padding: 10px; border-radius: 4px; }
+#operations-help-dialog h6 { margin-top: 16px; }
+#operations-help-dialog .btn-close { margin: 0; }
+
+#geographic-overlay { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+#geographic-overlay text { font: 600 14px system-ui; fill:white; stroke:#171717; stroke-width:3px; stroke-linejoin:round; paint-order:stroke; }
+
+#geographic-overlay line { stroke: white; stroke-width: 1.5px; filter: drop-shadow(0 0 1px #000); }

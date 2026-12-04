@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>NetCDF CF Web Viewer · (v35)</title>
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
+    <link rel="stylesheet" href="viewer.css">
+    <script src="https://cdn.jsdelivr.net/pyodide/v0.29.0/full/pyodide.js"></script>
+    <script src="https://unpkg.com/@kitware/vtk-wasm/vtk-umd.js"></script>
+</head>
+<body>
+    <header id="app-header" class="navbar bg-white" inert>
+     NetCDF CF Web Viewer
+     <small>
+      · (v35)
+     </small>
+    </header>
+    <main id="app-main" inert>
+     <aside class="shadow-sm">
+      <div id="drop" inert aria-disabled="true">
+       Drop a netCDF file here
+       <br/>
+       <small>
+        or click to browse
+       </small>
+      </div>
+      <input hidden="" id="file" type="file" disabled/>
+      <p id="filename">_</p>
+      <div class="mb-3">
+          <div class="d-flex align-items-center justify-content-between status-header">
+              <h6>Status</h6>
+              <button type="button" id="clear-status" aria-label="Clear status" title="Clear status">&times;</button>
+          </div>
+          <div id="status" role="status" aria-live="polite"></div>
+      </div>
+      <fieldset disabled="" id="controls" style="border:0;padding:0">
+       <label>
+        Variable
+       </label>
+       <select class="form-select form-select-sm" id="variable">
+       </select>
+       <div class="accordion mt-3">
+        <details class="accordion-item viewer-accordion" id="dimensions-panel" open>
+            <summary class="accordion-button">Dimensions</summary>
+            <div class="accordion-body">
+       <div id="axes">
+       </div>
+            </div>
+        </details>
+        <details class="accordion-item viewer-accordion" id="levels-panel">
+            <summary class="accordion-button">Levels / Colors</summary>
+            <div class="accordion-body">
+       <label for="palette">Color palette</label>
+       <select class="form-select form-select-sm" id="palette">
+           <option value="Default">Default</option>
+           <optgroup id="nicopal-palettes" label="Nicopal"></optgroup>
+           <optgroup id="vtk-palettes" label="VTK"></optgroup>
+       </select>
+       <label><input class="form-check-input" id="reverse" type="checkbox"> Reverse palette</label>
+                <label for="level-mode">Scale</label>
+                <select id="level-mode" class="form-select form-select-sm">
+                    <option value="continuous">Continuous</option>
+                    <option value="discrete" selected>Discrete</option>
+                </select>
+                <label for="level-min">Minimum</label>
+                <input id="level-min" type="number" step="any" class="form-control form-control-sm">
+                <label for="level-max">Maximum</label>
+                <input id="level-max" type="number" step="any" class="form-control form-control-sm">
+                <label for="level-delta">Delta</label>
+                <input id="level-delta" type="number" step="any" min="0" class="form-control form-control-sm">
+                <button id="auto-levels" type="button" class="btn btn-outline-secondary btn-sm w-100 mt-2">Auto levels</button>
+                <small class="text-secondary">Recalculate levels from the current data slice.</small>
+                <button id="apply-levels" type="button" class="btn btn-outline-primary btn-sm w-100 mt-2">Apply levels</button>
+                <small class="text-secondary">Values outside the range are saturated.</small>
+            </div>
+        </details>
+        <details class="accordion-item viewer-accordion" id="operations-panel">
+            <summary class="accordion-button">Operations</summary>
+            <div class="accordion-body">
+                <div class="d-flex align-items-center justify-content-between">
+                    <label for="expression">Expression</label>
+                    <button type="button" id="operations-help" class="btn btn-outline-secondary btn-sm">Help</button>
+                </div>
+                <textarea id="expression" class="form-control form-control-sm" rows="3">var = var</textarea>
+                <label for="output-units">Output units (optional)</label>
+                <input id="output-units" class="form-control form-control-sm">
+                <button type="button" id="estimate-operation" class="btn btn-outline-secondary btn-sm w-100 mt-2">Estimate</button>
+                <button type="button" id="apply-operation" class="btn btn-outline-primary btn-sm w-100 mt-2">Apply operation</button>
+                <button type="button" id="reset-operation" class="btn btn-outline-secondary btn-sm w-100 mt-2">Reset operation</button>
+            </div>
+        </details>
+        <details class="accordion-item viewer-accordion" id="display-panel">
+            <summary class="accordion-button">Controls</summary>
+            <div class="accordion-body">
+       <div class="color-row">
+           <label><input class="form-check-input" id="edges" type="checkbox"> Cell boundaries</label>
+           <input class="form-control form-control-color" id="bounds-color" type="color" value="#b0b0b0" aria-label="Cell boundaries color" title="Cell boundaries color">
+       </div>
+       <label>
+        Projection
+       </label>
+       <select class="form-select form-select-sm" id="projection">
+        <option value="sphere">
+         Spherical / orthographic
+        </option>
+        <option value="linear">
+         Linear
+        </option>
+       </select>
+       <div id="linear-options" hidden>
+           <label><input class="form-check-input" id="geo-axes" type="checkbox" checked> Geographic axes</label>
+           <label><input class="form-check-input" id="graticule" type="checkbox"> Graticule</label>
+       </div>
+       <div class="color-row">
+           <label><input class="form-check-input" id="continents" type="checkbox"> Continents</label>
+           <input class="form-control form-control-color" id="coast-color" type="color" value="#141414" aria-label="Continents color" title="Continents color">
+       </div>
+       <label for="coastfile">Coastline resolution</label>
+       <select class="form-select form-select-sm" id="coastfile">
+           <option value="earth_continents.nc">Simple</option>
+           <option value="earth_continents_detailed.nc">Detailed</option>
+       </select>
+       <div class="color-row">
+           <label for="background-color">Background</label>
+           <input class="form-control form-control-color" id="background-color" type="color" value="#606060" title="Background color">
+       </div>
+       <button class="btn btn-outline-primary btn-sm w-100" id="reset">
+        Reset camera
+       </button>
+            </div>
+        </details>
+       </div>
+      </fieldset>
+     </aside>
+        <div id="splitter" role="separator" aria-label="Resize control panel" aria-orientation="vertical" tabindex="0" aria-valuemin="240" aria-valuemax="560" aria-valuenow="340"></div>
+        <section class="shadow-sm">
+            <div id="viewport" inert aria-disabled="true">
+                <canvas id="vtk-canvas" width="1" height="1" tabindex="0"></canvas>
+                <svg id="geographic-overlay" aria-hidden="true"></svg>
+            </div>
+            <div id="viewer-footer">
+                <p id="title"></p>
+                <p id="slice-title"></p>
+                <div id="legend"></div>
+                <div id="level-ticks"></div>
+                <div id="range">
+                    <span id="min"></span>
+                    <span id="units"></span>
+                    <span id="max"></span>
+                </div>
+            </div>
+        </section>
+    </main>
+    <div id="startup-overlay" role="status" aria-live="polite">
+        <div class="startup-message">
+            <div class="spinner-border" id="startup-spinner" aria-hidden="true"></div>
+            <div id="startup-status">Loading resources…</div>
+        </div>
+    </div>
+    <dialog id="operations-help-dialog" aria-labelledby="operations-help-title">
+        <div class="d-flex align-items-center justify-content-between">
+            <h5 id="operations-help-title">Operations — Help</h5>
+            <form method="dialog"><button class="btn-close" aria-label="Close help"></button></form>
+        </div>
+        <p>Enter a Ferret-style expression of the form <code>var = expression</code>. The symbol <code>var</code> refers to the original selected variable. Operations are non-destructive.</p>
+        <h6>Arithmetic and functions</h6>
+        <p>Use +, -, *, /, **, parentheses, and the functions sqrt, log, log10, abs and exp.</p>
+        <pre>var = var + 273.15
+var = var * 1000
+var = log10(var)</pre>
+        <h6>Dimension reductions</h6>
+        <p>T is time and Z is vertical. Supported operators: @min, @max, @ave (mean), @sum, @var (population variance), @std (population standard deviation). Reductions ignore missing values; means are unweighted.</p>
+        <pre>var = var[t=@max]
+var = var[z=@ave, t=@max]
+var = var[t=@max, z=@ave]</pre>
+        <p>Use a single pair of brackets with comma-separated specifications. Reductions run from left to right; changing their order may change the result.</p>
+        <h6>Scalar selections</h6>
+        <p>K and L select one-based vertical and time indices. Z and T select numeric coordinates in native CF units. CF bounds take precedence; otherwise the nearest coordinate within the domain is selected. No interpolation, intervals or textual dates are supported.</p>
+        <pre>var = var[k=1]
+var = var[l=12]
+var = var[z=36]
+var = var[t=120]
+var = var[t=@max, k=1] - 273.15</pre>
+        <p>Selections are applied before reading slices for reductions. Each axis may appear only once. Selected and reduced dimensions are locked until the operation is reset.</p>
+        <h6>Calculation and memory</h6>
+        <p>Estimate reports the decoded data volume and approximate temporary workspace per output frame in Status. These estimates exclude the file, geometry and runtime overhead. Large calculations require confirmation and may temporarily block the browser.</p>
+        <p>Apply operation evaluates the expression from the original variable. Specify output units manually when needed. Reset operation restores the original variable and unlocks dimensions. Errors are reported in Status.</p>
+        <form method="dialog" class="text-end"><button class="btn btn-secondary btn-sm">Close</button></form>
+    </dialog>
+    <script type="module" src="main.js"></script>
+</body>
+</html>
