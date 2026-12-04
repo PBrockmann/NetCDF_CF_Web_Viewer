@@ -30,7 +30,9 @@ Wait for initialization, then drag and drop a NetCDF file into the application a
 
 ## Data operations
 
-Expressions operate on the original selected variable. Examples :
+Expressions operate on the original selected variable, referred to as `var` regardless of its actual name.
+
+Examples:
 
 ```text
 var = var - 273.15
