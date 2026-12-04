@@ -22,9 +22,11 @@ Wait for initialization, then drag and drop a NetCDF file into the application a
 - Cell picking with Shift + left click, displaying values and grid coordinates.
 - Non-destructive Ferret-inspired arithmetic, scalar selections and dimension reductions.
 
-## Screenshot
+## Screenshots
 
-<img src="captures/capture1.png" alt="NetCDF CF Web Viewer" width="600">
+<img src="captures/capture1.png" width="600">
+
+<img src="captures/capture2.png" width="600">
 
 ## Data operations
 
