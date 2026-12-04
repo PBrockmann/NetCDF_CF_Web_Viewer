@@ -8,7 +8,7 @@ Developed for the exploration of climate, oceanographic and other geoscientific 
 
 ## Launch the viewer
 
-[Open NetCDF CF Web Viewer](https://pbrockmann.github.io/NetCDF_CF_Web_Viewer/) (available once GitHub Pages is enabled).
+[Open NetCDF CF Web Viewer](https://pbrockmann.github.io/NetCDF_CF_Web_Viewer/).
 
 Wait for initialization, then drag and drop a NetCDF file into the application and select a variable. No Python or VTK installation is required on the user's machine.
 
@@ -30,7 +30,7 @@ Wait for initialization, then drag and drop a NetCDF file into the application a
 
 ## Data operations
 
-Expressions operate on the original selected variable. Examples (replace `var` with the selected variable name):
+Expressions operate on the original selected variable. Examples :
 
 ```text
 var = var - 273.15
