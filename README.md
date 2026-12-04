@@ -75,7 +75,7 @@ For local development, run the following command from the repository root:
 python -m http.server 8000
 ```
 
-Open <http://localhost:8000/NetCDF_CF_Web_Viewer/>. For GitHub Pages, select **Settings → Pages → Deploy from a branch**, then `main` and `/ (root)`.
+Open <http://localhost:8000/NetCDF_CF_Web_Viewer/>. 
 
 ## Requirements and limitations
 
