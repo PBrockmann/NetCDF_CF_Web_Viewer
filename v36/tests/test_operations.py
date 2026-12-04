@@ -8,6 +8,17 @@ from operations import compile_expression, reduce_stream
 AXES = [{'name':'time_counter','kind':'time'}, {'name':'deptht','kind':'vertical'}]
 
 class OperationsTest(unittest.TestCase):
+    def test_reduction_shorthand(self):
+        for alias, axis in [('t', 'time_counter'), ('z', 'deptht'), ('k', 'deptht'), ('l', 'time_counter')]:
+            for op in ('min', 'max', 'ave', 'sum', 'var', 'std'):
+                for expr in (f'{alias}=@{op}', f' {alias.upper()} = @{op.upper()} ', f'var = var[{alias}=@{op}]', f'var=var[{alias}=@{op}]'):
+                    reductions, transform = compile_expression(expr, AXES)
+                    self.assertEqual(reductions, [(axis, op)])
+                    np.testing.assert_equal(transform(np.array([2.])), [2.])
+        for expr, axes in [('z=@max', AXES[:1]), ('t=@foo', AXES), ('k=@max', AXES[:1])]:
+            with self.assertRaises(ValueError):
+                compile_expression(expr, axes)
+
     def test_order(self):
         a, _ = compile_expression('var = var[t=@max, z=@ave]', AXES)
         self.assertEqual(a,[('time_counter','max'),('deptht','ave')])
@@ -21,7 +32,7 @@ class OperationsTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "comma-separated"):
                 compile_expression(expr, AXES)
     def test_invalid(self):
-        for expr, axes in [('var = var[z=@max]', AXES[:1]), ('var = var[t=@max,t=@min]', AXES), ('var = var[t=@foo]', AXES), ('var = var / (2-2)', AXES), ('var = var[t=@max,]', AXES), ('var = 2', AXES), ('var = var[x=@max]', AXES)]:
+        for expr, axes in [('var = var[z=@max]', AXES[:1]), ('var = var[t=@max,t=@min]', AXES), ('var = var[k=@max,z=@min]', AXES), ('var = var[l=@max,t=@min]', AXES), ('var = var[t=@foo]', AXES), ('var = var / (2-2)', AXES), ('var = var[t=@max,]', AXES), ('var = 2', AXES), ('var = var[x=@max]', AXES)]:
             with self.subTest(expr=expr), self.assertRaises(ValueError):
                 compile_expression(expr, axes)
     def test_scalar_selections(self):

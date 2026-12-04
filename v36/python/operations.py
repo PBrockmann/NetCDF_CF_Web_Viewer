@@ -43,7 +43,15 @@ def select_index(axis, alias, value):
     return int(np.argmin(distance))
 
 
+def normalize_expression(expression):
+    """Expand a standalone dimension reduction into a full expression."""
+    if re.fullmatch(r'\s*[tzkl]\s*=\s*@[a-z]+\s*', expression, re.IGNORECASE):
+        return 'var = var[' + expression.strip() + ']'
+    return expression
+
+
 def compile_expression(expression, axes, selections=None):
+    expression = normalize_expression(expression)
     if len(expression) > 500:
         raise ValueError('Expression too long')
     match = re.fullmatch(r'\s*var\s*=\s*(.+)', expression.strip())
@@ -74,8 +82,6 @@ def compile_expression(expression, axes, selections=None):
                 seen.add(name)
                 if value.startswith('@'):
                     op = value[1:]
-                    if alias in ('k', 'l'):
-                        raise ValueError('Unsupported reduction axis: ' + alias)
                     if op not in OPS:
                         raise ValueError('Unknown reduction operator: @' + op)
                     reductions.append((name, op))
@@ -88,7 +94,7 @@ def compile_expression(expression, axes, selections=None):
     if '[' in rhs:
         if re.search(r'\]\s*\[', rhs):
             raise ValueError('Use comma-separated reductions inside a single pair of brackets')
-        if len(re.findall(r'\bvar\b', rhs)) != 1:
+        if len(re.findall(r'\bvar\b', re.sub(r'\[[^\[\]]*\]', '', rhs))) != 1:
             raise ValueError('Use one variable reference when reducing dimensions')
         rhs = re.sub(r'\bvar\s*\[[^\[\]]*\]', replace, rhs)
     if not re.search(r'\bvar\b', rhs):

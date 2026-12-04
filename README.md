@@ -8,7 +8,7 @@ Developed for the exploration of climate, oceanographic and other geoscientific 
 
 ## Launch the viewer
 
-[Open NetCDF CF Web Viewer](https://pbrockmann.github.io/NetCDF_CF_Web_Viewer/v35/) (available once GitHub Pages is enabled).
+[Open NetCDF CF Web Viewer](https://pbrockmann.github.io/NetCDF_CF_Web_Viewer/) (available once GitHub Pages is enabled).
 
 Wait for initialization, then drag and drop a NetCDF file into the application and select a variable. No Python or VTK installation is required on the user's machine.
 
@@ -21,6 +21,10 @@ Wait for initialization, then drag and drop a NetCDF file into the application a
 - Continuous and discrete color scales, automatic or manual levels, and Nicopal and available VTK palettes.
 - Cell picking with Shift + left click, displaying values and grid coordinates.
 - Non-destructive Ferret-inspired arithmetic, scalar selections and dimension reductions.
+
+## Screenshot
+
+<img src="captures/capture1.png" alt="NetCDF CF Web Viewer" width="600">
 
 ## Data operations
 
@@ -69,7 +73,7 @@ For local development, run the following command from the repository root:
 python -m http.server 8000
 ```
 
-Open <http://localhost:8000/v35/>. For GitHub Pages, select **Settings → Pages → Deploy from a branch**, then `main` and `/ (root)`.
+Open <http://localhost:8000/NetCDF_CF_Web_Viewer/>. For GitHub Pages, select **Settings → Pages → Deploy from a branch**, then `main` and `/ (root)`.
 
 ## Requirements and limitations
 

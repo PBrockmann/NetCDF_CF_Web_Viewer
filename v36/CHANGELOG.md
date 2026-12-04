@@ -172,3 +172,15 @@ Reserve seven lines for cell picking details by default. Manual vertical resizin
 ## v35 — Spherical globe actor
 
 Add the opaque unit sphere to the renderer only in spherical projection. Remove it in linear projection, including from camera bounds.
+
+## Version 36
+
+Accept standalone T/Z reduction shorthand (for example `z=@max` or `t=@max`) in Estimate and Apply operation. Document the shorthand in Operations Help and README. Align the Help button with the Expression label and add spacing above the textarea.
+
+- v36 revision: accept K/L aliases for all reductions and shorthand; reject duplicate physical dimensions; update Operations Help and README.
+
+### v36 revision 2
+
+- Bypass stale HTTP cache for Python modules and version the JavaScript entry point.
+- Test compact reduction expressions without spaces for all four aliases.
+- Include the underlying exception in Status for syntax errors.

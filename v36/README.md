@@ -8,9 +8,13 @@ Developed for the exploration of climate, oceanographic and other geoscientific 
 
 ## Launch the viewer
 
-[Open NetCDF CF Web Viewer](https://pbrockmann.github.io/NetCDF_CF_Web_Viewer/v35/) (available once GitHub Pages is enabled).
+[Open NetCDF CF Web Viewer](https://pbrockmann.github.io/NetCDF_CF_Web_Viewer/).
 
 Wait for initialization, then drag and drop a NetCDF file into the application and select a variable. No Python or VTK installation is required on the user's machine.
+
+## Screenshot
+
+![NetCDF CF Web Viewer](../capture1.png)
 
 ## Features
 
@@ -29,12 +33,14 @@ Expressions operate on the original selected variable. Examples (replace `var` w
 ```text
 var = var - 273.15
 var = var[t=@ave]
+var = var[k=@max]
+var = var[l=@max]
 var = var[t=@max,z=@ave]
 var = var[t=@max,k=1]
 var = var[z=36]
 ```
 
-Supported reductions: `@min`, `@max`, `@ave`, `@sum`, `@var`, `@std`. Reductions are evaluated left to right, ignore missing values and are unweighted; variance is population variance. K/L select one-based vertical/time indices, while Z/T select numeric coordinates in native units. The Estimate control reports approximate processing requirements.
+For reductions, Z/K are equivalent vertical aliases and T/L are equivalent time aliases. Single reductions can also be entered as `z=@max`, `k=@max`, `t=@max` or `l=@max`. Supported reductions: `@min`, `@max`, `@ave`, `@sum`, `@var`, `@std`. Reductions are evaluated left to right, ignore missing values and are unweighted; variance is population variance. For scalar selections, K/L select one-based vertical/time indices, while Z/T select numeric coordinates in native units. The Estimate control reports approximate processing requirements.
 
 ## Architecture and privacy
 
@@ -48,10 +54,11 @@ The application consists of static files and can be hosted on GitHub Pages or an
 NetCDF_CF_Web_Viewer/
 ├── README.md
 ├── LICENSE
+├── capture1.png
 ├── continents/
 │   ├── earth_continents.nc
 │   └── earth_continents_detailed.nc
-└── v35/
+└── v36/
     ├── index.html
     ├── main.js
     ├── navigation.js
@@ -69,7 +76,7 @@ For local development, run the following command from the repository root:
 python -m http.server 8000
 ```
 
-Open <http://localhost:8000/v35/>. For GitHub Pages, select **Settings → Pages → Deploy from a branch**, then `main` and `/ (root)`.
+Open <http://localhost:8000/v36/>. For GitHub Pages, select **Settings → Pages → Deploy from a branch**, then `main` and `/ (root)`.
 
 ## Requirements and limitations
 

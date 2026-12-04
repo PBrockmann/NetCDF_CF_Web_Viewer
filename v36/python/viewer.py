@@ -3,7 +3,7 @@ import json
 import numpy as np
 from netCDF4 import Dataset, num2date
 from grid import grid, compute_projection, coordinates, geographic_domain, split_coastline
-from operations import compile_expression, reduce_stream
+from operations import compile_expression, reduce_stream, normalize_expression
 from pyodide.ffi import to_js
 from js import drawMesh, updateScalars
 nc = None
@@ -120,6 +120,7 @@ def operation_axes(v, dims):
 def operation_info(name, expression):
     v = nc.variables[name]
     dims, _, _ = grid(nc, v)
+    expression = normalize_expression(expression)
     axes = operation_axes(v, dims) if '[' in expression else []
     selections = {}
     reductions, _ = compile_expression(expression, axes, selections)
@@ -139,6 +140,7 @@ async def display(name, indices_json, projection, expression='var = var', output
         _grid_cache = (name, dims, lon, lat, geographic_valid)
     _, dims, lon, lat, geographic_valid = _grid_cache
     indices = json.loads(indices_json)
+    expression = normalize_expression(expression)
     axes = operation_axes(v, dims) if '[' in expression else []
     selections = {}
     reductions, transform = compile_expression(expression, axes, selections)

@@ -218,6 +218,7 @@ function report(error) {
 // Keep operation errors concise; retain the full traceback in the console.
 function reportOperation(error) {
     const detail = String(error);
+    const reason = detail.trim().split('\n').at(-1);
     const messages = [
         [/Variable has no time dimension/i, 'No time dimension'],
         [/Variable has no vertical dimension/i, 'No vertical dimension'],
@@ -232,7 +233,8 @@ function reportOperation(error) {
         [/No valid cells/i, 'No valid cells'],
         [/SyntaxError|Invalid expression syntax|Expected var = expression|Unsupported expression|Invalid reduction|Unsupported reduction axis|Use comma-separated reductions|Use one variable reference|Expression must reference var|Expression too long/i, 'Syntax error']
     ];
-    log(messages.find(([pattern]) => pattern.test(detail))?.[1] ?? 'Operation failed');
+    const message = messages.find(([pattern]) => pattern.test(detail))?.[1] ?? 'Operation failed';
+    log(message === 'Syntax error' ? `${message}\n${reason}` : message);
     console.error(error);
 }
 
@@ -1180,7 +1182,7 @@ async function initialize() {
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
     for (const name of ['grid.py', 'operations.py', 'viewer.py']) {
-        const response = await fetch('python/' + name);
+        const response = await fetch('python/' + name + '?rev=36.2', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }

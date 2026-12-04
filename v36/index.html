@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>NetCDF CF Web Viewer · (v35)</title>
+    <title>NetCDF CF Web Viewer · (v36)</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="viewer.css">
     <script src="https://cdn.jsdelivr.net/pyodide/v0.29.0/full/pyodide.js"></script>
@@ -13,7 +13,7 @@
     <header id="app-header" class="navbar bg-white" inert>
      NetCDF CF Web Viewer
      <small>
-      · (v35)
+      · (v36)
      </small>
     </header>
     <main id="app-main" inert>
@@ -78,7 +78,7 @@
         <details class="accordion-item viewer-accordion" id="operations-panel">
             <summary class="accordion-button">Operations</summary>
             <div class="accordion-body">
-                <div class="d-flex align-items-center justify-content-between">
+                <div class="d-flex align-items-center justify-content-between expression-header">
                     <label for="expression">Expression</label>
                     <button type="button" id="operations-help" class="btn btn-outline-secondary btn-sm">Help</button>
                 </div>
@@ -170,8 +170,16 @@
 var = var * 1000
 var = log10(var)</pre>
         <h6>Dimension reductions</h6>
-        <p>T is time and Z is vertical. Supported operators: @min, @max, @ave (mean), @sum, @var (population variance), @std (population standard deviation). Reductions ignore missing values; means are unweighted.</p>
-        <pre>var = var[t=@max]
+        <p>T and L are equivalent for time reductions; Z and K are equivalent for vertical reductions. Supported operators: @min, @max, @ave (mean), @sum, @var (population variance), @std (population standard deviation). Reductions ignore missing values; means are unweighted.</p>
+        <p>For a single reduction, shorthand expressions such as <code>z=@max</code>, <code>k=@max</code>, <code>t=@max</code> and <code>l=@max</code> are also accepted.</p>
+        <pre>z=@max
+t=@max
+k=@max
+l=@max
+var = var[k=@max]
+var = var[l=@max]
+var = var[z=@max]
+var = var[t=@max]
 var = var[z=@ave, t=@max]
 var = var[t=@max, z=@ave]</pre>
         <p>Use a single pair of brackets with comma-separated specifications. Reductions run from left to right; changing their order may change the result.</p>
@@ -188,6 +196,6 @@ var = var[t=@max, k=1] - 273.15</pre>
         <p>Apply operation evaluates the expression from the original variable. Specify output units manually when needed. Reset operation restores the original variable and unlocks dimensions. Errors are reported in Status.</p>
         <form method="dialog" class="text-end"><button class="btn btn-secondary btn-sm">Close</button></form>
     </dialog>
-    <script type="module" src="main.js"></script>
+    <script type="module" src="main.js?rev=36.2"></script>
 </body>
 </html>
