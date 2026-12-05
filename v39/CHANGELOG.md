@@ -194,3 +194,8 @@ Browser capability preflight before loading Pyodide or VTK; explicit missing API
 Add optional spherical graticules with 30° meridian and parallel spacing, sampled at 1° intervals. Reuse the existing Graticule checkbox and depth-tested, non-pickable VTK line actor. Linear graticules remain adaptive.
 
 - v38 revision: generate spherical graticule geometry in Python using the shared geographic projection; cache unit-sphere paths at startup and scale them for VTK rendering.
+
+## v39
+
+- Explicitly center the opaque unit sphere and hide/remove it in linear projection.
+- Remove stale overlays before camera fitting and center the initial spherical camera on the origin.

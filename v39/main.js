@@ -306,6 +306,7 @@ function updateBoundaries() {
 // Keep the opaque globe independent of the data and boundary actors.
 function createGlobe() {
     globeSource = vtk.vtkSphereSource();
+    globeSource.setCenter(0, 0, 0);
     globeSource.setRadius(1.0);
     globeSource.setThetaResolution(180);
     globeSource.setPhiResolution(180);
@@ -320,15 +321,19 @@ function createGlobe() {
     globeActor.getProperty().setColor(0.65, 0.65, 0.65);
     globeActor.getProperty().setAmbient(1);
     globeActor.getProperty().setDiffuse(0);
-    globeActor.setVisibility(true);
+    globeActor.setPosition(0, 0, 0);
+    globeActor.setScale(1, 1, 1);
+    globeActor.setVisibility(false);
 }
 
 // The opaque globe must not belong to the planar renderer scene.
 function updateGlobe(projection) {
-    if (projection === 'sphere' && !globeAdded) {
+    const spherical = projection === 'sphere';
+    globeActor.setVisibility(spherical);
+    if (spherical && !globeAdded) {
         renderer.addActor(globeActor);
         globeAdded = true;
-    } else if (projection !== 'sphere' && globeAdded) {
+    } else if (!spherical) {
         renderer.removeActor(globeActor);
         globeAdded = false;
     }
@@ -782,7 +787,10 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
         const domainInfo=JSON.parse(domainJSON);
         const nextKey=JSON.stringify([projection,domainInfo]);
         const resetNavigation=lastProjection!==projection || navigationKey!==nextKey;
-        if(resetNavigation && coastActor) { removeActor(coastActor); }
+        // Remove overlays in the previous coordinate system before fitting the camera.
+        if (coastActor) removeActor(coastActor);
+        if (resetNavigation) setGrid([]);
+        updateGlobe(projection);
         if(resetNavigation && projection==='linear') {
             lastProjection='linear';
             interactor.setInteractorStyle(imageStyle);
@@ -790,7 +798,6 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
         }
         navigationKey=nextKey;
         addActor(actor,projection==='linear' && navigation.periodic);
-        updateGlobe(projection);
         globeActor.getProperty().setRepresentationToSurface();
         if(projection!=='linear') { if ($("edges").checked) { addActor(boundaryActor,false); boundariesAdded=true; } } else updateBoundaries();
         for (const object of objects.reverse()) object.$delete();
@@ -803,8 +810,17 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
             camera.setPosition(...(projection === 'sphere' ? [3, 0, 0] : [0, 0, 400]));
             camera.setViewUp(...(projection === 'sphere' ? [0, 0, 1] : [0, 1, 0]));
             camera.parallelProjectionOn();
-            renderer.resetCamera();
             lastProjection = projection;
+            // Fit only the current spherical scene, never stale planar overlays.
+            renderer.resetCamera();
+            // Regional data must not shift the globe's initial rotation center.
+            if (projection === 'sphere') {
+                const position = camera.getPosition();
+                const focal = camera.getFocalPoint();
+                camera.setPosition(position[0]-focal[0], position[1]-focal[1], position[2]-focal[2]);
+                camera.setFocalPoint(0, 0, 0);
+                camera.setParallelScale(Math.max(camera.getParallelScale(), meshRadius * 1.05 * Math.max(1, $('viewport').clientHeight / Math.max(1, $('viewport').clientWidth))));
+            }
         }
         refreshAxes();
         renderer.resetCameraClippingRange();
