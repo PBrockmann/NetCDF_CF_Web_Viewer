@@ -8,7 +8,7 @@ Developed for the exploration of climate, oceanographic and other geoscientific 
 
 ## Launch the viewer
 
-[Open NetCDF CF Web Viewer](https://pbrockmann.github.io/NetCDF_CF_Web_Viewer/).
+<a href="https://pbrockmann.github.io/NetCDF_CF_Web_Viewer/" target="_blank">Open NetCDF CF Web Viewer</a>
 
 Wait for initialization, then drag and drop a NetCDF file into the application and select a variable. No Python or VTK installation is required on the user's machine.
 
