@@ -22,6 +22,8 @@ Wait for initialization, then drag and drop a NetCDF file into the application a
 - Cell picking with Shift + left click, displaying values and grid coordinates.
 - Non-destructive Ferret-inspired arithmetic, scalar selections and dimension reductions.
 
+The redevelopment was assisted by ChatGPT, building on the original VTK_Mapper source code and expertise.
+
 ## Screenshots
 
 <img src="captures/capture1.png" width="600">
@@ -68,10 +70,6 @@ NetCDF_CF_Web_Viewer/
     ├── python/
     └── tests/
 ```
-
-Place the two coastline files in the shared `continents/` directory. The low-resolution file is the original `polysimple_earth_continents.nc` renamed to `earth_continents.nc`. Verify redistribution rights before publishing these datasets.
-
-For local development, run the following command from the repository root:
 
 ```bash
 python -m http.server 8000
