@@ -203,3 +203,7 @@ Add optional spherical graticules with 30° meridian and parallel spacing, sampl
 ## v40
 
 - Add a shared graticule color picker for linear and spherical projections; update the existing actor property without rebuilding geometry or resetting the camera.
+
+## Version 41
+
+Refresh the lookup table, mapper range and legend when automatic levels are recalculated on a reused mesh. Preserve fixed levels during animation. Report actual data extrema in Status.

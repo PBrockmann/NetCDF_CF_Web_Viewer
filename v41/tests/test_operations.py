@@ -19,6 +19,19 @@ class OperationsTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compile_expression(expr, axes)
 
+    def test_arithmetic(self):
+        x = np.array([273.15, 283.15, 293.15, np.nan])
+        for expr, expected in [('var = var -273.15', x-273.15),
+                               ('var=var+2', x+2), ('var=var*2', x*2),
+                               ('var=var/2', x/2), ('var=var**2', x**2),
+                               ('var=-var', -x), ('var=(var-273.15)/2', (x-273.15)/2)]:
+            with self.subTest(expr=expr):
+                _, transform = compile_expression(expr, [])
+                np.testing.assert_allclose(transform(x), expected, atol=1e-12)
+        for name, fn in [('sqrt', np.sqrt), ('log10', np.log10), ('log', np.log), ('abs', np.abs), ('exp', np.exp)]:
+            _, transform = compile_expression(f'var={name}(var)', [])
+            np.testing.assert_allclose(transform(x/100), fn(x/100))
+
     def test_order(self):
         a, _ = compile_expression('var = var[t=@max, z=@ave]', AXES)
         self.assertEqual(a,[('time_counter','max'),('deptht','ave')])

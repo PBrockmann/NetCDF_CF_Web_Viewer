@@ -536,8 +536,9 @@ function refreshScalars(refreshPalette = true) {
 
 window.updateScalars = async function(values) {
     rawValues = new Float32Array(values);
+    const levelsChanged = levelSettings.pending;
     initializeLevels(rawValues);
-    refreshScalars(false);
+    refreshScalars(levelsChanged);
     await win.render();
 };
 
@@ -878,7 +879,7 @@ async function update(animation = false, operationRequest = false) {
         if (picked) {
             if (geometryChanged) { highlightCell(pickedIndex(picked.flat)); await win.render(); }
             pickedStatus();
-        } else log(`${info.cells.toLocaleString()} valid cells`);
+        } else log(`${info.cells.toLocaleString()} valid cells\nMin: ${Number(info.minimum).toPrecision(7)}\nMax: ${Number(info.maximum).toPrecision(7)}`);
         return true;
     } catch (error) {
         stopPlayback();
@@ -1224,7 +1225,7 @@ async function initialize() {
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
     for (const name of ['grid.py', 'operations.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=38.1', {cache: 'no-store'});
+        const response = await fetch('python/' + name + '?rev=41.0', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }
