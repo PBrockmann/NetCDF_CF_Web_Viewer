@@ -184,3 +184,7 @@ Accept standalone T/Z reduction shorthand (for example `z=@max` or `t=@max`) in 
 - Bypass stale HTTP cache for Python modules and version the JavaScript entry point.
 - Test compact reduction expressions without spaces for all four aliases.
 - Include the underlying exception in Status for syntax errors.
+
+## Version 37
+
+Browser capability preflight before loading Pyodide or VTK; explicit missing API and runtime initialization diagnostics, advisory memory and touch/screen warnings. Correct README description of the generic `var` identifier. Mobile rendering not yet validated.

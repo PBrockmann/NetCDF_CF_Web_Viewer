@@ -12,9 +12,7 @@ Developed for the exploration of climate, oceanographic and other geoscientific 
 
 Wait for initialization, then drag and drop a NetCDF file into the application and select a variable. No Python or VTK installation is required on the user's machine.
 
-## Screenshot
-
-![NetCDF CF Web Viewer](../capture1.png)
+A browser compatibility check is performed at startup before loading the scientific libraries. Incompatible environments are reported, along with warnings about potential memory and screen size limitations.
 
 ## Features
 
@@ -25,22 +23,35 @@ Wait for initialization, then drag and drop a NetCDF file into the application a
 - Continuous and discrete color scales, automatic or manual levels, and Nicopal and available VTK palettes.
 - Cell picking with Shift + left click, displaying values and grid coordinates.
 - Non-destructive Ferret-inspired arithmetic, scalar selections and dimension reductions.
+- Automatic browser compatibility checks and explicit diagnostics for initialization failures.
+
+## Screenshots
+
+<img src="../captures/capture1.png" alt="NetCDF CF Web Viewer" width="600">
+
+<img src="../captures/capture2.png" alt="NetCDF CF Web Viewer" width="600">
 
 ## Data operations
 
-Expressions operate on the original selected variable. Examples (replace `var` with the selected variable name):
+Expressions operate on the original selected variable, referred to as `var` regardless of its actual name.
+
+Examples:
 
 ```text
 var = var - 273.15
 var = var[t=@ave]
-var = var[k=@max]
-var = var[l=@max]
 var = var[t=@max,z=@ave]
 var = var[t=@max,k=1]
 var = var[z=36]
+var = var[k=@max]
+var = var[l=@ave]
+z=@max
+t=@ave
 ```
 
-For reductions, Z/K are equivalent vertical aliases and T/L are equivalent time aliases. Single reductions can also be entered as `z=@max`, `k=@max`, `t=@max` or `l=@max`. Supported reductions: `@min`, `@max`, `@ave`, `@sum`, `@var`, `@std`. Reductions are evaluated left to right, ignore missing values and are unweighted; variance is population variance. For scalar selections, K/L select one-based vertical/time indices, while Z/T select numeric coordinates in native units. The Estimate control reports approximate processing requirements.
+Supported reductions: `@min`, `@max`, `@ave`, `@sum`, `@var`, `@std`. Reductions are evaluated left to right, ignore missing values and are unweighted; variance is population variance. K/L select one-based vertical/time indices, while Z/T select numeric coordinates in native units. The Estimate control reports approximate processing requirements.
+
+For dimension reductions, K and Z are equivalent, as are L and T. Standalone reductions such as `z=@max` or `k=@max` are also supported.
 
 ## Architecture and privacy
 
@@ -54,13 +65,17 @@ The application consists of static files and can be hosted on GitHub Pages or an
 NetCDF_CF_Web_Viewer/
 ├── README.md
 ├── LICENSE
-├── capture1.png
+├── index.html
+├── captures/
+│   ├── capture1.png
+│   └── capture2.png
 ├── continents/
 │   ├── earth_continents.nc
 │   └── earth_continents_detailed.nc
-└── v36/
+└── v../
     ├── index.html
     ├── main.js
+    ├── compatibility.js
     ├── navigation.js
     ├── geographicAxes.js
     ├── viewer.css
@@ -76,11 +91,13 @@ For local development, run the following command from the repository root:
 python -m http.server 8000
 ```
 
-Open <http://localhost:8000/v36/>. For GitHub Pages, select **Settings → Pages → Deploy from a branch**, then `main` and `/ (root)`.
+Open <http://localhost:8000/>.
 
 ## Requirements and limitations
 
-- A recent browser supporting WebAssembly and WebGL, and sufficient available memory.
+- A recent browser supporting WebAssembly and WebGL 2, with sufficient available memory.
+- A compatibility check is performed at startup. Passing this check does not guarantee sufficient memory for processing large datasets.
+- The application is primarily designed for desktop browsers. Mobile devices may have limited memory, graphics capabilities and interaction support.
 - The complete input file is copied into the browser's virtual filesystem; large files may exceed browser memory limits.
 - Reductions stream horizontal slices but may temporarily block the interface.
 - UGRID connectivity and rotated-pole conversion are not currently supported. Isolines and isobands are planned, not implemented.
@@ -92,6 +109,8 @@ Patrick Brockmann — LSCE (Laboratoire des Sciences du Climat et de l’Environ
 
 Built with [Pyodide](https://pyodide.org/), [VTK](https://vtk.org/), [NumPy](https://numpy.org/), [netCDF4-python](https://github.com/Unidata/netcdf4-python), [Bootstrap](https://getbootstrap.com/) and [Nicopal](https://github.com/nicolastharaud/Nicopal).
 
+The redevelopment was assisted by ChatGPT, building on the original VTK_Mapper source code and expertise.
+
 ## License
 
-The application is intended for distribution under the CeCILL Free Software License, version 2.1 (SPDX: `CECILL-2.1`). See [LICENSE](LICENSE). Third-party libraries and datasets retain their respective licenses. The software is provided as is, subject to the warranty and liability limitations in the license.
+The application is intended for distribution under the CeCILL Free Software License, version 2.1 (SPDX: `CECILL-2.1`). See [LICENSE](../LICENSE). Third-party libraries and datasets retain their respective licenses. The software is provided as is, subject to the warranty and liability limitations in the license.

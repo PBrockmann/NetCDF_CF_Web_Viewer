@@ -1137,11 +1137,13 @@ function bindEvents() {
 
 async function initialize() {
     log('Loading Pyodide…');
-    py = await loadPyodide();
+    await window.viewerStartup.loadScript('https://cdn.jsdelivr.net/pyodide/v0.29.0/full/pyodide.js');
+    py = await window.loadPyodide();
     log('Loading NumPy and netCDF4…');
     await py.loadPackage(['numpy', 'netcdf4']);
     log('Loading VTK.wasm…');
-    const runtime = await vtkwasm.loadAsync({
+    await window.viewerStartup.loadScript('https://unpkg.com/@kitware/vtk-wasm/vtk-umd.js');
+    const runtime = await window.vtkwasm.loadAsync({
         url: 'https://raw.githack.com/Kitware/vtk-wasm/dist/latest/vtk-wasm32-emscripten.tar.gz',
         rendering: 'webgl'
     });
@@ -1182,7 +1184,7 @@ async function initialize() {
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
     for (const name of ['grid.py', 'operations.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=36.2', {cache: 'no-store'});
+        const response = await fetch('python/' + name + '?rev=37', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }
@@ -1217,7 +1219,7 @@ for (const type of ['keydown', 'keyup', 'pointerdown', 'wheel']) {
 try {
     await initialize();
 } catch (error) {
+    const stage = $('startup-status').textContent;
     report(error);
-    $('startup-spinner').hidden = true;
-    $('startup-status').textContent += ' — Reload the page to retry.';
+    window.viewerStartup.fail(stage + ': ' + error);
 }

@@ -59,7 +59,7 @@ NetCDF_CF_Web_Viewer/
 ├── continents/
 │   ├── earth_continents.nc
 │   └── earth_continents_detailed.nc
-└── v35/
+└── v../
     ├── index.html
     ├── main.js
     ├── navigation.js

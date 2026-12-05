@@ -231,3 +231,5 @@ header.navbar { justify-content: flex-start; gap: 8px; padding-left: 12px; }
 .expression-header { margin: 14px 0 6px; gap: 8px; }
 .expression-header label, #operations-help { margin: 0; }
 #operations-help { flex-shrink: 0; }
+
+#startup-warnings { margin-top: 12px; color: #ffe2a0; font-size: 0.9rem; }
