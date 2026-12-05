@@ -199,3 +199,7 @@ Add optional spherical graticules with 30° meridian and parallel spacing, sampl
 
 - Explicitly center the opaque unit sphere and hide/remove it in linear projection.
 - Remove stale overlays before camera fitting and center the initial spherical camera on the origin.
+
+## v40
+
+- Add a shared graticule color picker for linear and spherical projections; update the existing actor property without rebuilding geometry or resetting the camera.

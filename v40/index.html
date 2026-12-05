@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>NetCDF CF Web Viewer · (v39)</title>
+    <title>NetCDF CF Web Viewer · (v40)</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="viewer.css">
 </head>
@@ -11,7 +11,7 @@
     <header id="app-header" class="navbar bg-white" inert>
      NetCDF CF Web Viewer
      <small>
-      · (v39)
+      · (v40)
      </small>
     </header>
     <main id="app-main" inert>
@@ -109,8 +109,9 @@
        <div id="linear-options" hidden>
            <label><input class="form-check-input" id="geo-axes" type="checkbox" checked> Geographic axes</label>
        </div>
-       <div id="graticule-option" hidden>
+       <div class="color-row" id="graticule-option" hidden>
            <label><input class="form-check-input" id="graticule" type="checkbox"> Graticule</label>
+           <input class="form-control form-control-color" id="graticule-color" type="color" value="#d9d9d9" aria-label="Graticule color" title="Graticule color">
        </div>
        <div class="color-row">
            <label><input class="form-check-input" id="continents" type="checkbox"> Continents</label>

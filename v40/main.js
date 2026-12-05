@@ -72,7 +72,7 @@ function setGrid(lines, spherical = false) {
     const poly=create('vtkPolyData');poly.setPoints(points);poly.setLines(cells);
     const mapper=create('vtkPolyDataMapper');mapper.setInputData(poly);mapper.scalarVisibilityOff();
     gridActor=create('vtkActor');gridActor.setMapper(mapper);gridActor.setPickable(false);
-    const property=gridActor.getProperty();property.setColor(.85,.85,.85);property.setOpacity(.55);property.setAmbient(1);property.setDiffuse(0);
+    const property=gridActor.getProperty();property.setColor(...pickerRGB('graticule-color'));property.setOpacity(.55);property.setAmbient(1);property.setDiffuse(0);
     renderer.addActor(gridActor);
 }
 function refreshAxes() {
@@ -288,6 +288,7 @@ async function updateDisplayColors() {
     applyBackground();
     if (coastActor) coastActor.getProperty().setColor(...pickerRGB('coast-color'));
     if (boundaryActor) boundaryActor.getProperty().setColor(...pickerRGB('bounds-color'));
+    if (gridActor) gridActor.getProperty().setColor(...pickerRGB('graticule-color'));
     await win.render();
 }
 
@@ -1145,7 +1146,7 @@ function bindEvents() {
         catch (error) { report(error); }
         finally { busy = false; $('controls').disabled = false; scheduleCanvasResize(); }
     };
-    for (const id of ['coast-color', 'bounds-color', 'background-color']) {
+    for (const id of ['coast-color', 'bounds-color', 'background-color', 'graticule-color']) {
         // Apply the chosen color once the native picker commits its value.
         $(id).addEventListener('change', async () => {
             try { await updateDisplayColors(); }
