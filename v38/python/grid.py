@@ -114,3 +114,23 @@ def split_coastline(lon, lat):
     # Do not re-normalize these paths: the explicit +180 endpoint matters.
     return [np.column_stack((path, np.zeros(len(path)))).tolist()
             for path in paths if len(path) >= 2]
+
+
+
+def spherical_graticule():
+    """Generate unit-sphere graticule paths at 30-degree intervals.
+
+    Sample each curve every degree and close parallels exactly.
+    """
+    paths = []
+    latitudes = np.arange(-90, 91, dtype=float)
+    for longitude in range(-180, 180, 30):
+        paths.append(compute_projection(
+            np.full_like(latitudes, longitude), latitudes, 'sphere').tolist())
+
+    longitudes = np.arange(-180, 180, dtype=float)
+    for latitude in range(-60, 61, 30):
+        points = compute_projection(
+            longitudes, np.full_like(longitudes, latitude), 'sphere')
+        paths.append(np.concatenate((points, points[:1]), axis=0).tolist())
+    return paths

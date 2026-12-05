@@ -54,23 +54,6 @@ Python handles NetCDF reading, CF metadata, grid geometry and data operations. V
 
 The application consists of static files and can be hosted on GitHub Pages or another HTTP(S) server.
 
-```text
-NetCDF_CF_Web_Viewer/
-├── README.md
-├── LICENSE
-├── continents/
-│   ├── earth_continents.nc
-│   └── earth_continents_detailed.nc
-└── v../
-    ├── index.html
-    ├── main.js
-    ├── navigation.js
-    ├── geographicAxes.js
-    ├── viewer.css
-    ├── python/
-    └── tests/
-```
-
 ```bash
 python -m http.server 8000
 ```

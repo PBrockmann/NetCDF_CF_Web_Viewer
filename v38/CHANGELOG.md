@@ -188,3 +188,9 @@ Accept standalone T/Z reduction shorthand (for example `z=@max` or `t=@max`) in 
 ## Version 37
 
 Browser capability preflight before loading Pyodide or VTK; explicit missing API and runtime initialization diagnostics, advisory memory and touch/screen warnings. Correct README description of the generic `var` identifier. Mobile rendering not yet validated.
+
+## Version 38
+
+Add optional spherical graticules with 30° meridian and parallel spacing, sampled at 1° intervals. Reuse the existing Graticule checkbox and depth-tested, non-pickable VTK line actor. Linear graticules remain adaptive.
+
+- v38 revision: generate spherical graticule geometry in Python using the shared geographic projection; cache unit-sphere paths at startup and scale them for VTK rendering.

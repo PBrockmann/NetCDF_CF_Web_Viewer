@@ -18,7 +18,7 @@ A browser compatibility check is performed at startup before loading the scienti
 
 - Geographic rectilinear, curvilinear and generic polygon grids, with CF coordinate bounds where required.
 - Linear and spherical geographic representations, interactive zoom and pan, and periodic longitude navigation for global grids.
-- Coastlines with antimeridian continuity, geographic axes, optional graticules and cell boundaries.
+- Coastlines with antimeridian continuity, geographic axes, optional graticules (adaptive in linear projection, fixed 30° spacing in spherical projection) and cell boundaries.
 - Time and vertical dimension selection and animation, with CF coordinate labels and decoded dates.
 - Continuous and discrete color scales, automatic or manual levels, and Nicopal and available VTK palettes.
 - Cell picking with Shift + left click, displaying values and grid coordinates.
@@ -80,6 +80,9 @@ NetCDF_CF_Web_Viewer/
     ├── geographicAxes.js
     ├── viewer.css
     ├── python/
+    │   ├── grid.py
+    │   ├── operations.py
+    │   └── viewer.py
     └── tests/
 ```
 

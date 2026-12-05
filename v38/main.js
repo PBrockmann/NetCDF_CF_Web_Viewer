@@ -6,6 +6,7 @@ let py, vtk, session, renderer, win, interactor;
 let actor, boundaryActor, lastProjection;
 let activeLut, coastActor, coastObjects = [], coastKey;
 let meshRadius = 1;
+let sphericalGridPaths = [];
 let cameraStyle, imageStyle;
 const coastCache = new Map();
 const palettes = new Map();
@@ -45,8 +46,8 @@ function addActor(source, periodic = navigation?.periodic && lastProjection === 
     }
     copies.set(source,replicas);
 }
-function setGrid(lines) {
-    const key=JSON.stringify(lines);
+function setGrid(lines, spherical = false) {
+    const key= spherical ? `sphere:${meshRadius}` : JSON.stringify(lines);
     if(key===gridKey) return;
     gridKey=key;
     if(gridActor) renderer.removeActor(gridActor);
@@ -55,7 +56,18 @@ function setGrid(lines) {
     if(!lines.length) return;
     const create=name=>{const o=vtk[name]();gridObjects.push(o);return o;};
     const points=create('vtkPoints'), cells=create('vtkCellArray'), xyz=[];
-    for(const [x0,y0,x1,y1] of lines){const i=xyz.length/3;xyz.push(x0,y0,.015,x1,y1,.015);cells.insertNextCell(2);cells.insertCellPoint(i);cells.insertCellPoint(i+1);}
+    // Spherical paths are sampled curves; planar paths are straight segments.
+    const paths = spherical ? lines : lines.map(([x0,y0,x1,y1]) => [[x0,y0,.015],[x1,y1,.015]]);
+    for (const path of paths) {
+        cells.insertNextCell(path.length);
+        for (const point of path) {
+            cells.insertCellPoint(xyz.length / 3);
+            if (spherical) {
+                const radius = meshRadius * 1.002;
+                xyz.push(...point.map(value => value * radius));
+            } else xyz.push(...point);
+        }
+    }
     const array=session.typedArrayInterface.toVTKAoSArray(new Float32Array(xyz),3,'Graticule');gridObjects.push(array);points.setData(array);
     const poly=create('vtkPolyData');poly.setPoints(points);poly.setLines(cells);
     const mapper=create('vtkPolyDataMapper');mapper.setInputData(poly);mapper.scalarVisibilityOff();
@@ -66,8 +78,19 @@ function setGrid(lines) {
 function refreshAxes() {
     const linear=lastProjection==='linear' && !!navigation;
     $('linear-options').hidden=!linear;
+    $('graticule-option').hidden=!lastProjection;
     const svg=$('geographic-overlay');
-    if(!linear){svg.replaceChildren();setGrid([]);return;}
+    if (!linear) {
+        svg.replaceChildren();
+        if (lastProjection === 'sphere' && $('graticule').checked) {
+            // Reuse the actor until the mesh radius or projection changes.
+            if (gridKey !== `sphere:${meshRadius}`) {
+                setGrid(sphericalGridPaths, true);
+                renderer.resetCameraClippingRange();
+            }
+        } else setGrid([]);
+        return;
+    }
     updateAxes({navigation,canvas:$('vtk-canvas'),svg,axes:$('geo-axes').checked,graticule:$('graticule').checked,setGrid});
 }
 
@@ -1184,11 +1207,14 @@ async function initialize() {
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
     for (const name of ['grid.py', 'operations.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=37', {cache: 'no-store'});
+        const response = await fetch('python/' + name + '?rev=38.1', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }
     await py.runPythonAsync("import sys\nsys.path.insert(0,'/')\nfrom viewer import *");
+    // Compute unit-sphere geometry once, outside Python-to-JS rendering callbacks.
+    sphericalGridPaths = JSON.parse(await py.runPythonAsync(
+        'from grid import spherical_graticule\njson.dumps(spherical_graticule())'));
     try { loadVTKPalettes(); } catch (error) { log(`VTK palettes: ${error}`); }
     log('Loading Nicopal…');
     try { await loadPalettes(); } catch (error) { log(`Nicopal unavailable: ${error}`); }
