@@ -1,3 +1,5 @@
+import {installSphericalClipping, isFrontHemisphere} from './sphericalClipping.js';
+import {resolveThreddsUrl, checkOpendap} from './thredds.js';
 import {createNavigation} from './navigation.js';
 import {updateAxes} from './geographicAxes.js';
 const $ = id => document.getElementById(id);
@@ -5,13 +7,10 @@ const $ = id => document.getElementById(id);
 let py, vtk, session, renderer, win, interactor;
 let actor, boundaryActor, lastProjection;
 let activeLut, coastActor, coastObjects = [], coastKey;
-let meshRadius = 1;
 let sphericalGridPaths = [];
 let cameraStyle, imageStyle;
 const coastCache = new Map();
 const palettes = new Map();
-let globeActor, globeSource, globeMapper;
-let globeAdded = false;
 let resizeFrame = 0;
 let viewportObserver;
 let resizing = false;
@@ -47,7 +46,7 @@ function addActor(source, periodic = navigation?.periodic && lastProjection === 
     copies.set(source,replicas);
 }
 function setGrid(lines, spherical = false) {
-    const key= spherical ? `sphere:${meshRadius}` : JSON.stringify(lines);
+    const key= spherical ? 'sphere' : JSON.stringify(lines);
     if(key===gridKey) return;
     gridKey=key;
     if(gridActor) renderer.removeActor(gridActor);
@@ -63,7 +62,7 @@ function setGrid(lines, spherical = false) {
         for (const point of path) {
             cells.insertCellPoint(xyz.length / 3);
             if (spherical) {
-                const radius = meshRadius * 1.002;
+                const radius = 1.002;
                 xyz.push(...point.map(value => value * radius));
             } else xyz.push(...point);
         }
@@ -83,8 +82,8 @@ function refreshAxes() {
     if (!linear) {
         svg.replaceChildren();
         if (lastProjection === 'sphere' && $('graticule').checked) {
-            // Reuse the actor until the mesh radius or projection changes.
-            if (gridKey !== `sphere:${meshRadius}`) {
+            // Reuse the actor until the projection changes.
+            if (gridKey !== 'sphere') {
                 setGrid(sphericalGridPaths, true);
                 renderer.resetCameraClippingRange();
             }
@@ -149,16 +148,9 @@ async function pickCell(event) {
         await picker.pick(x, y, 0, renderer);
         const id = Number(picker.getCellId());
         if (id < 0 || id >= pickIndices.length) { clearPick(); log('No cell selected'); await win.render(); return; }
-        // The globe is intentionally non-pickable; reject intersections on its far side.
-        if (lastProjection === 'sphere') {
-            const point = picker.getPickPosition();
-            const camera = renderer.getActiveCamera();
-            const pos = camera.getPosition(), focal = camera.getFocalPoint();
-            const direction = Array.from(pos, (v,i) => v - focal[i]);
-            const norm = Math.hypot(...direction);
-            const depth = direction.reduce((sum,v,i) => sum + v * point[i] / norm, 0);
-            const radius2 = Array.from(point).reduce((sum,v) => sum + v*v, 0);
-            if (depth < 0 && radius2 - depth*depth < 1) { clearPick(); log('No cell selected'); await win.render(); return; }
+        // Reject picks behind the same central plane used for rendering.
+        if (lastProjection === 'sphere' && !isFrontHemisphere(renderer.getActiveCamera(), picker.getPickPosition())) {
+            clearPick(); log('No cell selected'); await win.render(); return;
         }
         const flat = pickIndices[id];
         py.globals.set('pick_name', displayed.variable.name);
@@ -302,65 +294,6 @@ function updateBoundaries() {
         removeActor(boundaryActor);
         boundariesAdded = false;
     }
-}
-
-// Keep the opaque globe independent of the data and boundary actors.
-function createGlobe() {
-    globeSource = vtk.vtkSphereSource();
-    globeSource.setCenter(0, 0, 0);
-    globeSource.setRadius(1.0);
-    globeSource.setThetaResolution(180);
-    globeSource.setPhiResolution(180);
-
-    globeMapper = vtk.vtkPolyDataMapper();
-    globeMapper.setInputConnection(globeSource.getOutputPort());
-    globeMapper.scalarVisibilityOff();
-
-    globeActor = vtk.vtkActor();
-    globeActor.setMapper(globeMapper);
-    globeActor.setPickable(false);
-    globeActor.getProperty().setColor(0.65, 0.65, 0.65);
-    globeActor.getProperty().setAmbient(1);
-    globeActor.getProperty().setDiffuse(0);
-    globeActor.setPosition(0, 0, 0);
-    globeActor.setScale(1, 1, 1);
-    globeActor.setVisibility(false);
-}
-
-// The opaque globe must not belong to the planar renderer scene.
-function updateGlobe(projection) {
-    const spherical = projection === 'sphere';
-    globeActor.setVisibility(spherical);
-    if (spherical && !globeAdded) {
-        renderer.addActor(globeActor);
-        globeAdded = true;
-    } else if (!spherical) {
-        renderer.removeActor(globeActor);
-        globeAdded = false;
-    }
-}
-
-// Planar cell faces are chords of the sphere. Lift the entire mesh just
-// enough to keep those faces outside the opaque unit sphere.
-function liftSphericalMesh(xyz, n) {
-    let minimum = 1;
-    for (let i = 0; i < xyz.length; i += 3 * n) {
-        let x = 0, y = 0, z = 0;
-        for (let j = i; j < i + 3 * n; j += 3) {
-            x += xyz[j];
-            y += xyz[j + 1];
-            z += xyz[j + 2];
-        }
-        const length = Math.hypot(x, y, z);
-        if (length < 1e-10) throw Error('Degenerate spherical cell');
-        for (let j = i; j < i + 3 * n; j += 3) {
-            const dot = (x * xyz[j] + y * xyz[j + 1] + z * xyz[j + 2]) / length;
-            minimum = Math.min(minimum, dot);
-        }
-    }
-    if (minimum <= 0) throw Error('Spherical cell spans more than a hemisphere');
-    const scale = 1.0001 / minimum;
-    return Float32Array.from(xyz, value => value * scale);
 }
 
 // Read the container, never the canvas: its size is independent of VTK.
@@ -640,7 +573,7 @@ async function updateContinents() {
     if (!$('continents').checked) return;
     const projection = $('projection').value;
     const filename = $('coastfile').value;
-    const key = `${filename}:${projection}:${meshRadius}`;
+    const key = `${filename}:${projection}`;
     if (coastActor && coastKey === key) {
         addActor(coastActor);
         return;
@@ -663,7 +596,7 @@ async function updateContinents() {
     for (const path of paths) {
         lines.insertNextCell(path.length);
         for (const [x,y,z] of path) {
-            const r = meshRadius * 1.002;
+            const r = 1.002;
             xyz.push(...(projection === 'sphere' ? [x*r,y*r,z*r] : [x,y,0.01]));
             lines.insertCellPoint(index++);
         }
@@ -742,10 +675,7 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
         const cells = create('vtkCellArray');
         const poly = create('vtkPolyData');
         const tai = session.typedArrayInterface;
-        const coordinates = projection === 'sphere'
-            ? liftSphericalMesh(xyz, n)
-            : new Float32Array(xyz);
-        meshRadius = projection === 'sphere' ? Math.hypot(...coordinates.slice(0, 3)) : 1;
+        const coordinates = new Float32Array(xyz);
         const coords = tai.toVTKAoSArray(coordinates, 3, 'Points');
         fresh.push(coords);
         points.setData(coords);
@@ -792,7 +722,6 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
         // Remove overlays in the previous coordinate system before fitting the camera.
         if (coastActor) removeActor(coastActor);
         if (resetNavigation) setGrid([]);
-        updateGlobe(projection);
         if(resetNavigation && projection==='linear') {
             lastProjection='linear';
             interactor.setInteractorStyle(imageStyle);
@@ -800,7 +729,6 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
         }
         navigationKey=nextKey;
         addActor(actor,projection==='linear' && navigation.periodic);
-        globeActor.getProperty().setRepresentationToSurface();
         if(projection!=='linear') { if ($("edges").checked) { addActor(boundaryActor,false); boundariesAdded=true; } } else updateBoundaries();
         for (const object of objects.reverse()) object.$delete();
         objects = fresh;
@@ -821,7 +749,7 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
                 const focal = camera.getFocalPoint();
                 camera.setPosition(position[0]-focal[0], position[1]-focal[1], position[2]-focal[2]);
                 camera.setFocalPoint(0, 0, 0);
-                camera.setParallelScale(Math.max(camera.getParallelScale(), meshRadius * 1.05 * Math.max(1, $('viewport').clientHeight / Math.max(1, $('viewport').clientWidth))));
+                camera.setParallelScale(Math.max(camera.getParallelScale(), 1.05 * Math.max(1, $('viewport').clientHeight / Math.max(1, $('viewport').clientWidth))));
             }
         }
         refreshAxes();
@@ -1001,23 +929,43 @@ function axes(preserve = false) {
     }
 }
 
+let remoteReady = false;
 async function load(file) {
-    clearPick(); displayed = null;
     if (!file || !ready || busy) return;
+    clearPick(); displayed = null;
+    const remote = typeof file === 'string';
+    const label = remote ? file : file.name;
     stopPlayback();
     resetOperation();
     resetLevels();
     busy = true;
     $('controls').disabled = true;
-    log(`Reading ${file.name}…`);
+    log(`Reading ${label}…`);
     try {
-        // The file stays in the browser's virtual filesystem.
+        let path = '/input.nc';
+        if (remote) {
+            path = await resolveThreddsUrl(file, log);
+            log(`Checking OPeNDAP server: ${path}`);
+            await checkOpendap(path);
+            if (!remoteReady) {
+                log('Loading PyDAP and browser HTTP support…');
+                await py.loadPackage('micropip');
+                await py.runPythonAsync(`import micropip
+await micropip.install('pyodide-http==0.2.2')
+await micropip.install('pydap==3.5.11')
+import pyodide_http
+pyodide_http.patch_all()`);
+                remoteReady = true;
+            }
+            log(`Opening OPeNDAP dataset: ${path}`);
+        }
         await py.runPythonAsync('import viewer\nif viewer.nc is not None: viewer.nc.close()\nviewer.nc = None');
         if (py.FS.analyzePath('/input.nc').exists) py.FS.unlink('/input.nc');
-        py.FS.writeFile('/input.nc', new Uint8Array(await file.arrayBuffer()));
-        variables = JSON.parse(await py.runPythonAsync("open_file('/input.nc')"));
-        $('filename').textContent = file.name;
-        $('filename').title = file.name;
+        if (!remote) py.FS.writeFile(path, new Uint8Array(await file.arrayBuffer()));
+        py.globals.set('input_path', path);
+        variables = JSON.parse(await py.runPythonAsync('open_file(input_path)'));
+        $('filename').textContent = remote ? new URL(path).pathname.split('/').pop() : label;
+        $('filename').title = remote ? path : label;
         $('variable').replaceChildren();
         for (const variable of variables) {
             const option = document.createElement('option');
@@ -1099,7 +1047,7 @@ function bindEvents() {
     // Prevent the browser from navigating to a dropped file during startup.
     for (const type of ['dragover', 'drop']) {
         document.addEventListener(type, event => {
-            if (!ready && event.dataTransfer?.types.includes('Files')) {
+            if (!ready && event.dataTransfer) {
                 event.preventDefault();
             }
         });
@@ -1113,7 +1061,12 @@ function bindEvents() {
     $('drop').ondrop = event => {
         event.preventDefault();
         $('drop').classList.remove('hover');
-        load(event.dataTransfer.files[0]);
+        const transfer = event.dataTransfer;
+        if (transfer.files.length) { load(transfer.files[0]); return; }
+        const url = (transfer.getData('text/uri-list') || transfer.getData('text/plain'))
+            .split(/\r?\n/).map(line => line.trim()).find(line => /^https?:\/\//i.test(line));
+        if (url) load(url);
+        else log('Drop a netCDF file or HTTP(S) dataset URL.');
     };
     $('variable').onchange = () => { resetOperation(); resetLevels(); axes(); update(); };
     $('estimate-operation').onclick = () => changeOperation(false);
@@ -1178,7 +1131,7 @@ function bindEvents() {
 
 async function initialize() {
     log('Loading Pyodide…');
-    await window.viewerStartup.loadScript('https://cdn.jsdelivr.net/pyodide/v0.29.0/full/pyodide.js');
+    await window.viewerStartup.loadScript('https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.js');
     py = await window.loadPyodide();
     log('Loading NumPy and netCDF4…');
     await py.loadPackage(['numpy', 'netcdf4']);
@@ -1202,7 +1155,7 @@ async function initialize() {
     win.setCanvasSelector(selector);
     win.setInteractor(interactor);
     win.addRenderer(renderer);
-    createGlobe();
+    installSphericalClipping(renderer, () => lastProjection === 'sphere');
     navigation=createNavigation({canvas:$('vtk-canvas'),renderer,render:()=>win.render(),enabled:()=>ready&&lastProjection==='linear',changed:refreshAxes,blocked:()=>busy||resizing});
     // Wait for layout before the first render, then synchronize again
     // after the interactor has installed its browser event handlers.
@@ -1224,8 +1177,8 @@ async function initialize() {
     viewportObserver = new ResizeObserver(scheduleCanvasResize);
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
-    for (const name of ['grid.py', 'operations.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=41.0', {cache: 'no-store'});
+    for (const name of ['dataset.py', 'grid.py', 'operations.py', 'viewer.py']) {
+        const response = await fetch('python/' + name + '?rev=44.0', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }
@@ -1246,7 +1199,7 @@ async function initialize() {
     $('viewport').inert = false;
     $('viewport').setAttribute('aria-disabled', 'false');
     scheduleCanvasResize();
-    log('Ready — drop a netCDF file.');
+    log('Ready — drop a netCDF file or THREDDS / OPeNDAP URL.');
 }
 
 axes();

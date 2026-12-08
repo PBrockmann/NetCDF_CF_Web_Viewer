@@ -17,6 +17,7 @@ A browser compatibility check is performed at startup before loading the scienti
 ## Features
 
 - Geographic rectilinear, curvilinear and generic polygon grids, with CF coordinate bounds where required.
+- Spherical rendering clips the rear hemisphere at the plane through the globe center; data vertices remain on the unit sphere.
 - Linear and spherical geographic representations, interactive zoom and pan, and periodic longitude navigation for global grids.
 - Coastlines with antimeridian continuity, geographic axes, optional graticules (adaptive in linear projection, fixed 30° spacing in spherical projection) and cell boundaries, with configurable overlay colors.
 - Time and vertical dimension selection and animation, with CF coordinate labels and decoded dates.
@@ -53,6 +54,12 @@ Supported reductions: `@min`, `@max`, `@ave`, `@sum`, `@var`, `@std`. Reductions
 
 For dimension reductions, K and Z are equivalent, as are L and T. Standalone reductions such as `z=@max` or `k=@max` are also supported.
 
+## Remote datasets (THREDDS / OPeNDAP)
+
+Drop a THREDDS dataset catalog URL or a direct DAP2 URL onto the same drop zone as local files. Catalog URLs are resolved through the declared XML services; OPeNDAP access-form URLs ending in `.html` are normalized. The remote server must allow browser CORS requests. Catalog retrieval and the initial DDS availability check each have a 10-second timeout. HTTP, network/CORS and timeout errors are reported in Status. This check does not guarantee availability during subsequent PyDAP reads.
+
+Pyodide 314.0.8 loads PyDAP 3.5.11 and pyodide-http 0.2.2 on first remote access. The read-only adapter in `python/dataset.py` exposes dimensions, attributes and NumPy slices to the existing viewer. Coordinates and bounds are cached; data slices are read on demand. Animation retains the existing mesh when the valid-cell mask is unchanged. Remote reductions may be slow and synchronous HTTP can block the interface. DAP2 only; arbitrary HTTP file URLs, authentication and DAP4 are not implemented. Packed-data equivalence and browser integration require validation against representative datasets.
+
 ## Architecture and privacy
 
 Python handles NetCDF reading, CF metadata, grid geometry and data operations. VTK WebAssembly handles rendering and picking. JavaScript manages the interface, camera navigation and SVG geographic annotations. The application reads local datasets in browser memory without uploading them to a server. Internet access is required to load external runtime dependencies and resources.
@@ -75,6 +82,7 @@ NetCDF_CF_Web_Viewer/
 └── v../
     ├── index.html
     ├── main.js
+    ├── thredds.js
     ├── compatibility.js
     ├── navigation.js
     ├── geographicAxes.js

@@ -1,3 +1,19 @@
+## v44
+
+- Replace the opaque globe and global mesh dilation with camera clipping through the globe center in spherical projection.
+- Preserve unit-sphere geometry and reject rear-hemisphere picks.
+
+## v43
+
+- Add asynchronous THREDDS catalog and OPeNDAP DDS availability checks with a 10-second timeout per request and explicit Status errors.
+
+## v42
+
+- Upgrade Pyodide to 314.0.8.
+- Add THREDDS catalog XML resolution and DAP2 URL drop support.
+- Add lazy PyDAP adapter with CF mask/scale handling and coordinate caching.
+- Preserve scalar-only animation updates when topology and mask match.
+
 # NetCDF CF Web Viewer — prototype
 
 Run `python -m http.server 8000` here, then open http://localhost:8000. Internet access is required for CDN runtimes. Local files are not uploaded. Based on the VTK_Mapper geometry approach by Patrick Brockmann (CEA/LSCE), CeCILL: https://www.cecill.info/ ; upstream https://github.com/PBrockmann/VTK_Mapper .

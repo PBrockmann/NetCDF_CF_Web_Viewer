@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const source = await readFile(new URL('../thredds.js', import.meta.url), 'utf8');
+const {checkOpendap, fetchRemoteText} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+const url = 'https://example.org/thredds/dodsC/test.nc';
+globalThis.fetch = async (target) => {
+    assert.equal(String(target), url + '.dds');
+    return new Response('Dataset { Float32 sample[x=2]; } test;');
+};
+await checkOpendap(url);
+globalThis.fetch = async () => new Response('', {status: 503});
+await assert.rejects(checkOpendap(url), /HTTP 503/);
+globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+await assert.rejects(checkOpendap(url), /network error or CORS/);
+globalThis.fetch = async () => new Response('<html>error</html>');
+await assert.rejects(checkOpendap(url), /invalid DDS/);
+globalThis.fetch = async (_, {signal}) => new Promise((resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), {once:true}));
+await assert.rejects(checkOpendap(url, 20), /timed out/);
+await assert.rejects(fetchRemoteText(url, 'THREDDS catalog', 20), /THREDDS catalog.*timed out/);
+console.log('6 remote availability checks passed');

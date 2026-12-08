@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+const source = await readFile(new URL('../sphericalClipping.js', import.meta.url), 'utf8');
+const {installSphericalClipping, isFrontHemisphere} = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+let pos = [3,0,0], focal = [0,0,0], range = [0.2,5], enabled = true;
+const camera = {getPosition:()=>pos,getFocalPoint:()=>focal,getClippingRange:()=>range,setClippingRange:(...r)=>{range=r;}};
+const events = {};
+installSphericalClipping({getActiveCamera:()=>camera,$observe:(name,fn)=>{events[name]=fn;}},()=>enabled);
+events.ResetCameraClippingRangeEvent(); assert.deepEqual(range,[0.1,3]);
+assert.equal(isFrontHemisphere(camera,[1,0,0]),true);
+assert.equal(isFrontHemisphere(camera,[-1,0,0]),false);
+pos=[0,4,0]; events.StartEvent(); assert.deepEqual(range,[0.1,4]);
+assert.equal(isFrontHemisphere(camera,[0,-1,0]),false);
+pos=[2,4,0]; focal=[2,0,0]; events.StartEvent(); assert.deepEqual(range,[0.1,4]);
+enabled=false; range=[1,800]; events.ResetCameraClippingRangeEvent(); events.StartEvent(); assert.deepEqual(range,[1,800]);
+console.log('Spherical clipping regression passed');

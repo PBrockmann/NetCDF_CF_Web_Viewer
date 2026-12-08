@@ -2,6 +2,7 @@
 import json
 import numpy as np
 from netCDF4 import Dataset, num2date
+from dataset import open_dataset
 from grid import grid, compute_projection, coordinates, geographic_domain, split_coastline
 from operations import compile_expression, reduce_stream, normalize_expression
 from pyodide.ffi import to_js
@@ -74,7 +75,7 @@ def open_file(path):
     if nc is not None:
         nc.close()
     nc = None
-    nc = Dataset(path)
+    nc = open_dataset(path)
     result = []
     for name, v in nc.variables.items():
         if v.dtype.kind not in 'iuf':
@@ -119,7 +120,7 @@ def operation_axes(v, dims):
 
 def operation_info(name, expression):
     v = nc.variables[name]
-    dims, _, _ = grid(nc, v)
+    dims = _grid_cache[1] if _grid_cache is not None and _grid_cache[0] == name else grid(nc, v)[0]
     expression = normalize_expression(expression)
     axes = operation_axes(v, dims) if '[' in expression else []
     selections = {}
