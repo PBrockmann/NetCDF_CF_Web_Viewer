@@ -1,10 +1,11 @@
 """Read CF datasets and transfer visible cells to the VTK renderer."""
 import json
+from error_reporting import calculation_result
 import numpy as np
 from netCDF4 import Dataset, num2date
 from dataset import open_dataset
+from calculations import DatasetView, CalculatedVariable
 from grid import grid, compute_projection, coordinates, geographic_domain, split_coastline
-from operations import compile_expression, reduce_stream, normalize_expression
 from pyodide.ffi import to_js
 from js import drawMesh, updateScalars
 nc = None
@@ -75,7 +76,11 @@ def open_file(path):
     if nc is not None:
         nc.close()
     nc = None
-    nc = open_dataset(path)
+    nc = DatasetView(open_dataset(path))
+    return list_variables()
+
+
+def list_variables():
     result = []
     for name, v in nc.variables.items():
         if v.dtype.kind not in 'iuf':
@@ -88,7 +93,7 @@ def open_file(path):
                 continue
             if name.lower() in ('lat', 'lon', 'latitude', 'longitude'):
                 continue
-            result.append(dict(name=name, label=getattr(v, 'long_name', name), units=getattr(v, 'units', ''), axes=[axis_metadata(nc, v, d) for d in v.dimensions if d not in dims]))
+            result.append(dict(name=name, calculated=isinstance(v, CalculatedVariable), label=getattr(v, 'long_name', name), units=getattr(v, 'units', ''), axes=[axis_metadata(nc, v, d) for d in v.dimensions if d not in dims]))
         except (ValueError, KeyError, IndexError, TypeError):
             pass
     return json.dumps(result)
@@ -118,20 +123,7 @@ def operation_axes(v, dims):
     return axes
 
 
-def operation_info(name, expression):
-    v = nc.variables[name]
-    dims = _grid_cache[1] if _grid_cache is not None and _grid_cache[0] == name else grid(nc, v)[0]
-    expression = normalize_expression(expression)
-    axes = operation_axes(v, dims) if '[' in expression else []
-    selections = {}
-    reductions, _ = compile_expression(expression, axes, selections)
-    cells = int(np.prod([len(nc.dimensions[d]) for d in dims]))
-    reads = int(np.prod([len(nc.dimensions[d]) for d, _ in reductions]))
-    return json.dumps(dict(reduced=[d for d, _ in reductions], selected=selections, order=[f"{d}: index {i+1}" for d,i in selections.items()] + [f"{d}=@{op}" for d, op in reductions], reads=reads,
-                           volume=cells*reads*8, workspace=cells*8*(8+10*len(reductions))))
-
-
-async def display(name, indices_json, projection, expression='var = var', output_units=''):
+async def display(name, indices_json, projection):
     global _geometry, _grid_cache
     v = nc.variables[name]
     # Keep only the current variable grid; never cache the full data cube.
@@ -141,25 +133,9 @@ async def display(name, indices_json, projection, expression='var = var', output
         _grid_cache = (name, dims, lon, lat, geographic_valid)
     _, dims, lon, lat, geographic_valid = _grid_cache
     indices = json.loads(indices_json)
-    expression = normalize_expression(expression)
-    axes = operation_axes(v, dims) if '[' in expression else []
-    selections = {}
-    reductions, transform = compile_expression(expression, axes, selections)
-    indices.update(selections)
     remaining = [d for d in v.dimensions if d in dims]
-    def read_slice():
-        key = tuple(slice(None) if d in dims else int(indices.get(d,0)) for d in v.dimensions)
-        return np.ma.asarray(v[key], dtype=float).filled(np.nan).transpose([remaining.index(d) for d in dims])
-    def calculate(level):
-        if level < 0: return read_slice()
-        dim, op = reductions[level]
-        def slices():
-            for i in range(len(nc.dimensions[dim])):
-                indices[dim] = i
-                yield calculate(level-1)
-        return reduce_stream(slices(), op)
-    with np.errstate(all='ignore'):
-        values = np.broadcast_to(transform(calculate(len(reductions)-1)), geographic_valid.shape)
+    key = tuple(slice(None) if d in dims else int(indices.get(d, 0)) for d in v.dimensions)
+    values = np.ma.asarray(v[key], dtype=float).filled(np.nan).transpose([remaining.index(d) for d in dims])
     # Exclude masked values and invalid geographic vertices.
     valid = np.isfinite(values) & geographic_valid
     if not valid.any():
@@ -176,7 +152,7 @@ async def display(name, indices_json, projection, expression='var = var', output
         domain = geographic_domain(lon, lat, geographic_valid)
         await drawMesh(to_js(xyz.ravel()), to_js(vals), xyz.shape[1], projection, to_js(np.flatnonzero(valid).astype(np.int32)), json.dumps(domain))
         _geometry = (geometry_key, valid.copy())
-    return json.dumps(dict(cells=int(valid.sum()), minimum=float(vals.min()), maximum=float(vals.max()), units=output_units or (getattr(v, 'units', '') if expression == 'var = var' else '')))
+    return json.dumps(dict(cells=int(valid.sum()), minimum=float(vals.min()), maximum=float(vals.max()), units=getattr(v, 'units', '')))
 
 
 
@@ -215,3 +191,26 @@ def picked_cell(name, flat_index):
         return None if np.ma.is_masked(value) or not np.isfinite(value) else float(value)
     return json.dumps(dict(indices=[int(i)+1 for i in ij], dimensions=dims,
                            longitude=center(x), latitude=center(y)))
+
+
+def define_calculated(expression, label, units):
+    name = nc.define(expression, label, units, operation_axes)
+    try:
+        grid(nc, nc.variables[name])
+        return json.dumps(dict(name=name, variables=json.loads(list_variables())))
+    except Exception:
+        nc.delete(name)
+        raise
+
+def delete_calculated(name):
+    global _geometry, _grid_cache
+    nc.delete(name)
+    _geometry = _grid_cache = None
+    return list_variables()
+
+
+def estimate_calculated(expression, label, units):
+    v = nc.prepare(expression, label, units, operation_axes)[1]
+    grid(nc, v)
+    reads, volume = v.estimate()
+    return json.dumps(dict(reads=reads, volume=volume, long_name=v.long_name, units=v.units))

@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>NetCDF CF Web Viewer · (v44)</title>
+    <title>NetCDF CF Web Viewer · (v50)</title>
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css">
     <link rel="stylesheet" href="viewer.css">
 </head>
@@ -11,7 +11,7 @@
     <header id="app-header" class="navbar bg-white" inert>
      NetCDF CF Web Viewer
      <small>
-      · (v44)
+      · (v50)
      </small>
     </header>
     <main id="app-main" inert>
@@ -73,19 +73,21 @@
                 <small class="text-secondary">Values outside the range are saturated.</small>
             </div>
         </details>
-        <details class="accordion-item viewer-accordion" id="operations-panel">
-            <summary class="accordion-button">Operations</summary>
+        <details class="accordion-item viewer-accordion" id="calculations-panel">
+            <summary class="accordion-button">Calculations</summary>
             <div class="accordion-body">
                 <div class="d-flex align-items-center justify-content-between expression-header">
-                    <label for="expression">Expression</label>
-                    <button type="button" id="operations-help" class="btn btn-outline-secondary btn-sm">Help</button>
+                    <label for="calculated-expression">Expression</label>
+                    <button type="button" id="calculated-help" class="btn btn-outline-secondary btn-sm">Help</button>
                 </div>
-                <textarea id="expression" class="form-control form-control-sm" rows="3">var = var</textarea>
-                <label for="output-units">Output units (optional)</label>
-                <input id="output-units" class="form-control form-control-sm">
-                <button type="button" id="estimate-operation" class="btn btn-outline-secondary btn-sm w-100 mt-2">Estimate</button>
-                <button type="button" id="apply-operation" class="btn btn-outline-primary btn-sm w-100 mt-2">Apply operation</button>
-                <button type="button" id="reset-operation" class="btn btn-outline-secondary btn-sm w-100 mt-2">Reset operation</button>
+                <textarea id="calculated-expression" class="form-control form-control-sm" rows="3" placeholder="let wind_speed = sqrt(u*u + v*v)"></textarea>
+                <label for="calculated-label">Long name (optional)</label>
+                <input id="calculated-label" placeholder="Automatic if empty" class="form-control form-control-sm">
+                <label for="calculated-units">Units (optional)</label>
+                <input id="calculated-units" placeholder="Automatic if empty" class="form-control form-control-sm">
+                <button type="button" id="estimate-calculated" class="btn btn-outline-secondary btn-sm w-100 mt-2">Estimate</button>
+                <button type="button" id="define-calculated" class="btn btn-outline-primary btn-sm w-100 mt-2">Define</button>
+                <button type="button" id="delete-calculated" class="btn btn-outline-secondary btn-sm w-100 mt-2">Delete selected calculated variable</button>
             </div>
         </details>
         <details class="accordion-item viewer-accordion" id="display-panel">
@@ -106,6 +108,16 @@
          Linear
         </option>
        </select>
+       <div id="sphere-options" hidden>
+           <div class="color-row">
+               <label><input class="form-check-input" id="background-sphere" type="checkbox"> Background sphere</label>
+               <input class="form-control form-control-color" id="sphere-color" type="color" value="#b0b0b0" aria-label="Background sphere color" disabled>
+           </div>
+           <div class="color-row">
+               <label for="sphere-radius">Sphere radius</label>
+               <input class="form-control form-control-sm" style="width: 100px" id="sphere-radius" type="number" min="0.000001" max="1" step="any" value="0.999" required disabled>
+           </div>
+       </div>
        <div id="linear-options" hidden>
            <label><input class="form-check-input" id="geo-axes" type="checkbox" checked> Geographic axes</label>
        </div>
@@ -161,44 +173,24 @@
             <noscript>JavaScript must be enabled to run this application.</noscript>
         </div>
     </div>
-    <dialog id="operations-help-dialog" aria-labelledby="operations-help-title">
-        <div class="d-flex align-items-center justify-content-between">
-            <h5 id="operations-help-title">Operations — Help</h5>
-            <form method="dialog"><button class="btn-close" aria-label="Close help"></button></form>
-        </div>
-        <p>Enter a Ferret-style expression of the form <code>var = expression</code>. The symbol <code>var</code> refers to the original selected variable. Operations are non-destructive.</p>
-        <h6>Arithmetic and functions</h6>
-        <p>Use +, -, *, /, **, parentheses, and the functions sqrt, log, log10, abs and exp.</p>
-        <pre>var = var + 273.15
-var = var * 1000
-var = log10(var)</pre>
-        <h6>Dimension reductions</h6>
-        <p>T and L are equivalent for time reductions; Z and K are equivalent for vertical reductions. Supported operators: @min, @max, @ave (mean), @sum, @var (population variance), @std (population standard deviation). Reductions ignore missing values; means are unweighted.</p>
-        <p>For a single reduction, shorthand expressions such as <code>z=@max</code>, <code>k=@max</code>, <code>t=@max</code> and <code>l=@max</code> are also accepted.</p>
-        <pre>z=@max
-t=@max
-k=@max
-l=@max
-var = var[k=@max]
-var = var[l=@max]
-var = var[z=@max]
-var = var[t=@max]
-var = var[z=@ave, t=@max]
-var = var[t=@max, z=@ave]</pre>
-        <p>Use a single pair of brackets with comma-separated specifications. Reductions run from left to right; changing their order may change the result.</p>
-        <h6>Scalar selections</h6>
-        <p>K and L select one-based vertical and time indices. Z and T select numeric coordinates in native CF units. CF bounds take precedence; otherwise the nearest coordinate within the domain is selected. No interpolation, intervals or textual dates are supported.</p>
-        <pre>var = var[k=1]
-var = var[l=12]
-var = var[z=36]
-var = var[t=120]
-var = var[t=@max, k=1] - 273.15</pre>
-        <p>Selections are applied before reading slices for reductions. Each axis may appear only once. Selected and reduced dimensions are locked until the operation is reset.</p>
-        <h6>Calculation and memory</h6>
-        <p>Estimate reports the decoded data volume and approximate temporary workspace per output frame in Status. These estimates exclude the file, geometry and runtime overhead. Large calculations require confirmation and may temporarily block the browser.</p>
-        <p>Apply operation evaluates the expression from the original variable. Specify output units manually when needed. Reset operation restores the original variable and unlocks dimensions. Errors are reported in Status.</p>
-        <form method="dialog" class="text-end"><button class="btn btn-secondary btn-sm">Close</button></form>
+    <dialog id="calculated-help-dialog">
+        <h5>Calculations — Help</h5>
+        <p>Define a new variable using dataset variable names. Examples:</p>
+        <pre>let precip_continentale = if phis GT 0 then precip*86400
+let wind_speed = sqrt(u*u + v*v)
+let temp_anomaly = temp - temp[t=@ave]
+let temp_surface = temp[k=1]
+let ocean = if phis EQ 0 then precip else 0</pre>
+        <p>Use LET with a new name. K/L select one-based vertical/time indices; Z/T select numeric coordinates in native units. K/Z and L/T are equivalent for reductions. Use one bracket pair per reference, with comma-separated specifications evaluated left to right. Supported reductions: @min, @max, @ave, @sum, @var, @std. Missing values are ignored; means are unweighted and variance is population variance.</p>
+        <pre>let mean_temp = temp[l=@ave,k=1]
+let max_temp = temp[t=@max,z=@ave]
+let level_temp = temp[z=36]</pre>
+        <p>Estimate reports approximate source reads and decoded bytes per horizontal frame, excluding geometry and runtime memory.</p>
+        <p>GT, GE, LT, LE, EQ, NE, AND, OR, NOT are supported. An omitted ELSE means MISSING. Missing conditions produce missing values.</p>
+        <p>Variables must share a compatible geographic grid. Missing dimensions are broadcast by name. No regridding or interpolation is performed. Units and long name are inferred when possible if left empty. Explicit values take precedence. Ambiguous units remain empty; no automatic unit conversion is performed. Estimate displays the proposed metadata.</p>
+        <p>Definitions are evaluated on demand. Existing names cannot be overwritten; circular and forward references are rejected. Delete dependent variables first. Definitions last until another dataset is loaded.</p>
+        <form method="dialog"><button class="btn btn-outline-secondary btn-sm">Close</button></form>
     </dialog>
-    <script src="compatibility.js?rev=44.0"></script>
+    <script src="compatibility.js?rev=50.0"></script>
 </body>
 </html>

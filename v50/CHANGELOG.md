@@ -1,3 +1,30 @@
+## v50
+
+- Preserve source long names without generated reduction, selection or masking suffixes.
+
+## v49
+
+- Infer calculated variable metadata conservatively from the expression AST; show proposed metadata in Estimate.
+
+## v48
+
+- Show concise calculation errors in Status and retain Python tracebacks in the browser console.
+
+## v47
+
+- Add an optional non-pickable background sphere with adjustable radius and independent color in spherical projection.
+- Add explicit tests for Ferret comparison and logical operators.
+
+## v46
+
+- Unify calculations in a single LET-only panel and Python evaluator. Remove temporary var assignments.
+- Estimate source reads and decoded data per horizontal frame before defining variables.
+
+## v45
+
+- Add lazy calculated variables with Ferret-style LET, conditional expressions, implicit missing values, named-dimension broadcasting and streaming reductions.
+- Reject name collisions, circular and forward references; protect dependencies on deletion.
+
 ## v44
 
 - Replace the opaque globe and global mesh dilation with camera clipping through the globe center in spherical projection.

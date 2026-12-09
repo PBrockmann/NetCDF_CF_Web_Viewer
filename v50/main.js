@@ -1,3 +1,5 @@
+import {statusError, unwrapCalculation} from './errorReporting.js';
+import {createBackgroundSphere} from './backgroundSphere.js';
 import {installSphericalClipping, isFrontHemisphere} from './sphericalClipping.js';
 import {resolveThreddsUrl, checkOpendap} from './thredds.js';
 import {createNavigation} from './navigation.js';
@@ -9,6 +11,7 @@ let actor, boundaryActor, lastProjection;
 let activeLut, coastActor, coastObjects = [], coastKey;
 let sphericalGridPaths = [];
 let cameraStyle, imageStyle;
+let backgroundSphere;
 const coastCache = new Map();
 const palettes = new Map();
 let resizeFrame = 0;
@@ -167,52 +170,6 @@ let renderedPaletteKey = '';
 let activePlayer = null, playGeneration = 0;
 let geometryChanged = false;
 let frameBusy = false;
-let operation = 'var = var', outputUnits = '', reducedAxes = [], selectedAxes = {};
-function resetOperation() {
-    operation = 'var = var'; outputUnits = ''; reducedAxes = []; selectedAxes = {};
-    $('expression').value = operation; $('output-units').value = '';
-}
-async function estimateOperation(expression) {
-    py.globals.set('op_name', variables[$('variable').selectedIndex].name);
-    py.globals.set('op_expression', expression);
-    const info = JSON.parse(await py.runPythonAsync('operation_info(op_name, op_expression)'));
-    const message = [
-        ...(info.order.length ? [info.order.join(" → ")] : []),
-        `${info.reads} slices`,
-        `${(info.volume / 1e9).toFixed(3)} GB decoded data`,
-        `~${(info.workspace / 1e9).toFixed(3)} GB temporary arrays (excluding file and VTK)`
-    ].join('\n');
-    log(message);
-    info.message = message;
-    return info;
-}
-async function changeOperation(apply) {
-    if (busy || !variables.length) return;
-    stopPlayback(); busy = true;
-    const previous = {operation, outputUnits, reducedAxes, selectedAxes, levelSettings: {...levelSettings}};
-    $('controls').disabled = true;
-    try {
-        const expression = $('expression').value.trim();
-        const info = await estimateOperation(expression);
-        if (!apply) return;
-        if ((info.volume > 0.5e9 || info.workspace > 0.25e9 || info.reads >= 100) && !window.confirm(info.message + '\nRun calculation?')) return;
-        operation = expression; outputUnits = $('output-units').value.trim(); reducedAxes = info.reduced; selectedAxes = info.selected;
-        resetLevels();
-    } catch (error) {
-        reportOperation(error);
-        return;
-    }
-    finally { busy = false; $('controls').disabled = false; }
-    log('Calculating operation…');
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    if (await update(false, true)) { axes(true); }
-    else {
-        ({operation, outputUnits, reducedAxes, selectedAxes, levelSettings} = previous);
-        levelInputs();
-    }
-}
-
-
 const colors = [
     [49, 54, 149], [116, 173, 209], [255, 255, 191],
     [244, 109, 67], [165, 0, 38]
@@ -226,31 +183,8 @@ function log(message) {
 }
 
 function report(error) {
-    log(`Error: ${error}`);
-    console.error(error);
-}
-
-// Keep operation errors concise; retain the full traceback in the console.
-function reportOperation(error) {
-    const detail = String(error);
-    const reason = detail.trim().split('\n').at(-1);
-    const messages = [
-        [/Variable has no time dimension/i, 'No time dimension'],
-        [/Variable has no vertical dimension/i, 'No vertical dimension'],
-        [/Ambiguous reduction axis/i, 'Ambiguous dimension'],
-        [/Dimension already reduced/i, 'Dimension already reduced'],
-        [/Unknown reduction operator/i, 'Unknown operator'],
-        [/Index out of range/i, 'Index out of range'],
-        [/Coordinate out of range/i, 'Coordinate out of range'],
-        [/No physical coordinate/i, 'No physical coordinate'],
-        [/Invalid index|Invalid coordinate/i, 'Syntax error'],
-        [/Division by zero/i, 'Division by zero'],
-        [/No valid cells/i, 'No valid cells'],
-        [/SyntaxError|Invalid expression syntax|Expected var = expression|Unsupported expression|Invalid reduction|Unsupported reduction axis|Use comma-separated reductions|Use one variable reference|Expression must reference var|Expression too long/i, 'Syntax error']
-    ];
-    const message = messages.find(([pattern]) => pattern.test(detail))?.[1] ?? 'Operation failed';
-    log(message === 'Syntax error' ? `${message}\n${reason}` : message);
-    console.error(error);
+    log(statusError(error));
+    console.error(error.pythonTraceback ?? error);
 }
 
 // Convert an HTML color picker value to normalized VTK RGB components.
@@ -272,6 +206,16 @@ function applyBackground() {
     if (typeof renderer.gradientBackgroundOff === 'function') {
         renderer.gradientBackgroundOff();
     }
+}
+
+// Keep the sphere independent of the data mesh and camera navigation.
+function updateBackgroundSphere(projection = lastProjection) {
+    const spherical = projection === 'sphere';
+    const enabled = $('background-sphere').checked;
+    $('sphere-options').hidden = !spherical;
+    $('sphere-radius').disabled = !enabled;
+    $('sphere-color').disabled = !enabled;
+    backgroundSphere?.(projection, enabled, Number($('sphere-radius').value), pickerRGB('sphere-color'));
 }
 
 // Update existing actors without rebuilding geometry or resetting the camera.
@@ -722,6 +666,7 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
         // Remove overlays in the previous coordinate system before fitting the camera.
         if (coastActor) removeActor(coastActor);
         if (resetNavigation) setGrid([]);
+        updateBackgroundSphere(projection);
         if(resetNavigation && projection==='linear') {
             lastProjection='linear';
             interactor.setInteractorStyle(imageStyle);
@@ -766,7 +711,7 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
     }
 };
 
-async function update(animation = false, operationRequest = false) {
+async function update(animation = false) {
     if (busy || !ready || !variables.length) return;
     while (resizing) await new Promise(resolve => requestAnimationFrame(resolve));
     if (busy) return;
@@ -786,23 +731,17 @@ async function update(animation = false, operationRequest = false) {
         py.globals.set('indices_json', JSON.stringify(indices));
         py.globals.set('projection', $('projection').value);
         geometryChanged = false;
-        py.globals.set('op_expression', operation);
-        py.globals.set('op_units', outputUnits);
         const info = JSON.parse(await py.runPythonAsync(
-            'await display(selected, indices_json, projection, op_expression, op_units)'
+            'await display(selected, indices_json, projection)'
         ));
         if (geometryChanged) {
             try { await updateContinents(); renderer.resetCameraClippingRange(); await win.render(); } catch (error) { report(error); }
         }
         $('title').textContent = variable.label && variable.label !== variable.name
             ? `${variable.label} [${variable.name}]` : variable.name;
-        $('slice-title').textContent = (operation === 'var = var' ? [] : ['Operation: ' + operation]).concat(variable.axes.map(axis => {
-            if (reducedAxes.includes(axis.name)) return `${axis.name}: reduced`; 
-            const index = selectedAxes[axis.name] ?? indices[axis.name] ?? 0;
-            return `${axis.name}: ${axisDescription(axis, index)}${Object.hasOwn(selectedAxes, axis.name) ? " (selected)" : ""}`;
-        })).join('\n');
+        $('slice-title').textContent = variable.axes.map(axis => `${axis.name}: ${axisDescription(axis, indices[axis.name] ?? 0)}`).join('\n');
         $('units').textContent = info.units;
-        displayed = {variable, indices, units: info.units, reduced: [...reducedAxes], selected: {...selectedAxes}};
+        displayed = {variable, indices, units: info.units, reduced: [], selected: {}};
         if (picked && picked.name !== variable.name) clearPick();
         if (picked) {
             if (geometryChanged) { highlightCell(pickedIndex(picked.flat)); await win.render(); }
@@ -811,8 +750,7 @@ async function update(animation = false, operationRequest = false) {
         return true;
     } catch (error) {
         stopPlayback();
-        if (operationRequest) reportOperation(error);
-        else report(error);
+        report(error);
         return false;
     } finally {
         busy = false;
@@ -891,9 +829,9 @@ function axes(preserve = false) {
         input.className = 'form-range';
         input.min = 0;
         input.max = axis ? Math.max(0, axis.size - 1) : 1;
-        const reduced = axis && reducedAxes.includes(axis.name);
-        const selected = axis && Object.hasOwn(selectedAxes, axis.name);
-        input.value = selected ? selectedAxes[axis.name] : preserve && axis ? (old[axis.name] ?? 0) : 0;
+        const reduced = false;
+        const selected = false;
+        input.value = preserve && axis ? (old[axis.name] ?? 0) : 0;
         input.disabled = !axis || axis.size <= 1 || reduced || selected;
         input.setAttribute('aria-label', title);
         if (axis) input.dataset.axis = axis.name;
@@ -936,7 +874,6 @@ async function load(file) {
     const remote = typeof file === 'string';
     const label = remote ? file : file.name;
     stopPlayback();
-    resetOperation();
     resetLevels();
     busy = true;
     $('controls').disabled = true;
@@ -966,12 +903,10 @@ pyodide_http.patch_all()`);
         variables = JSON.parse(await py.runPythonAsync('open_file(input_path)'));
         $('filename').textContent = remote ? new URL(path).pathname.split('/').pop() : label;
         $('filename').title = remote ? path : label;
-        $('variable').replaceChildren();
-        for (const variable of variables) {
-            const option = document.createElement('option');
-            option.textContent = `${variable.name} — ${variable.label}`;
-            $('variable').append(option);
-        }
+        populateVariables();
+        $('calculated-expression').value = '';
+        $('calculated-label').value = '';
+        $('calculated-units').value = '';
         if (!variables.length) throw Error('No supported CF cell variable found');
         axes();
         lastProjection = undefined;
@@ -1022,10 +957,50 @@ function bindSplitter() {
     });
 }
 
+function populateVariables(selected) {
+    $('variable').replaceChildren();
+    for (const variable of variables) {
+        const option = document.createElement('option');
+        option.textContent = `${variable.name}${variable.calculated ? ' (calculated)' : ''} — ${variable.label}`;
+        option.value = variable.name;
+        $('variable').append(option);
+    }
+    if (selected) $('variable').value = selected;
+}
+
+async function changeCalculated(remove = false, estimate = false) {
+    if (busy || !variables.length) return;
+    stopPlayback(); busy = true; $('controls').disabled = true;
+    try {
+        if (remove) {
+            py.globals.set('calc_name', variables[$('variable').selectedIndex].name);
+            variables = unwrapCalculation(await py.runPythonAsync('calculation_result(delete_calculated, calc_name)'));
+            populateVariables();
+        } else {
+            py.globals.set('calc_expression', $('calculated-expression').value);
+            py.globals.set('calc_label', $('calculated-label').value.trim());
+            py.globals.set('calc_units', $('calculated-units').value.trim());
+            const info = unwrapCalculation(await py.runPythonAsync('calculation_result(estimate_calculated, calc_expression, calc_label, calc_units)'));
+            const message = `${info.reads} source reads per frame\n~${(info.volume / 1e9).toFixed(3)} GB decoded data per frame\nLong name: ${info.long_name}\nUnits: ${info.units || "Undetermined"}`;
+            log(message);
+            if (estimate) return;
+            if ((info.volume > 0.5e9 || info.reads >= 100) && !window.confirm(message + '\nDefine variable?')) return;
+            const result = unwrapCalculation(await py.runPythonAsync('calculation_result(define_calculated, calc_expression, calc_label, calc_units)'));
+            variables = result.variables; populateVariables(result.name);
+        }
+        clearPick(); resetLevels(); axes();
+    } catch (error) { report(error); return; }
+    finally { busy = false; $('controls').disabled = false; }
+    await update();
+}
+
 function bindEvents() {
-    $('operations-help').addEventListener('click', () => {
-        $('operations-help-dialog').showModal();
-    });
+    $('estimate-calculated').onclick = () => changeCalculated(false, true);
+    $('define-calculated').onclick = () => changeCalculated();
+    $('delete-calculated').onclick = () => changeCalculated(true);
+    $('calculated-help').onclick = () => $('calculated-help-dialog').showModal();
+    for (const id of ['calculated-expression','calculated-label','calculated-units'])
+        for (const type of ['keydown','keyup']) $(id).addEventListener(type, e => e.stopPropagation());
     // Clear only the displayed message, without changing application state.
     $('clear-status').addEventListener('click', () => {
         $('status').textContent = '';
@@ -1068,15 +1043,28 @@ function bindEvents() {
         if (url) load(url);
         else log('Drop a netCDF file or HTTP(S) dataset URL.');
     };
-    $('variable').onchange = () => { resetOperation(); resetLevels(); axes(); update(); };
-    $('estimate-operation').onclick = () => changeOperation(false);
-    $('apply-operation').onclick = () => changeOperation(true);
-    $('reset-operation').onclick = () => { if (!busy) { resetOperation(); resetLevels(); axes(); update(); } };
-    for (const id of ['expression','output-units']) for (const type of ['keydown','keyup']) $(id).addEventListener(type, e => e.stopPropagation());
+    $('variable').onchange = () => { resetLevels(); axes(); update(); };
+
     $('level-mode').onchange = levelInputs;
     $('apply-levels').onclick = applyLevels;
     $('auto-levels').onclick = autoLevels;
     $('projection').onchange = () => { stopPlayback(); update(); };
+    for (const id of ['background-sphere', 'sphere-radius', 'sphere-color']) {
+        $(id).onchange = async () => {
+            const radius = $('sphere-radius');
+            if (!radius.checkValidity() || Number(radius.value) <= 0) {
+                radius.value = radius.dataset.lastValid || '0.999';
+                log('Sphere radius must be greater than 0 and at most 1.');
+                return;
+            }
+            radius.dataset.lastValid = radius.value;
+            try { updateBackgroundSphere(); await win.render(); }
+            catch (error) { report(error); }
+        };
+        for (const type of ['keydown', 'keyup']) {
+            $(id).addEventListener(type, event => event.stopPropagation());
+        }
+    }
     $('edges').onchange = async () => {
         updateBoundaries();
         if (win) await win.render();
@@ -1145,6 +1133,7 @@ async function initialize() {
     vtk = session.vtk;
     const selector = session.registerCanvas('!vtk-canvas', $('vtk-canvas'));
     renderer = vtk.vtkRenderer();
+    backgroundSphere = createBackgroundSphere(vtk, renderer);
     applyBackground();
     interactor = vtk.vtkWebAssemblyRenderWindowInteractor();
     interactor.setCanvasSelector(selector);
@@ -1177,8 +1166,8 @@ async function initialize() {
     viewportObserver = new ResizeObserver(scheduleCanvasResize);
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
-    for (const name of ['dataset.py', 'grid.py', 'operations.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=44.0', {cache: 'no-store'});
+    for (const name of ['dataset.py', 'grid.py', 'calculations.py', 'error_reporting.py', 'viewer.py']) {
+        const response = await fetch('python/' + name + '?rev=50.0', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }
