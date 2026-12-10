@@ -33,8 +33,6 @@ The redevelopment was assisted by ChatGPT, building on the original VTK_Mapper s
 
 <img src="captures/capture2.png" width="600">
 
-<img src="captures/capture3.png" width="600">
-
 ## Data access
 
 The viewer supports both local and remote NetCDF datasets through the same interface.
@@ -51,37 +49,7 @@ Remote server availability is checked before opening a dataset, with a timeout f
 
 ## Calculations
 
-The Calculations panel uses a Ferret-inspired `LET` syntax to define new variables from native or previously calculated dataset variables. The original dataset is never modified.
-
-Examples:
-
-```text
-let temp_celsius = temp - 273.15
-let temp_mean = temp[t=@ave]
-let temp_max = temp[k=@max]
-let temp_mean_max = temp[t=@max,z=@ave]
-let temp_surface = temp[k=1]
-let temp_level = temp[z=36]
-let temp_anomaly = temp - temp[t=@ave]
-let wind_speed = sqrt(u*u + v*v)
-let precip_continentale = if phis GT 0 then precip*86400
-```
-
-Supported reductions: `@min`, `@max`, `@ave`, `@sum`, `@var`, `@std`. Reductions are evaluated left to right, ignore missing values and are unweighted; variance is population variance. K/L select one-based vertical/time indices, while Z/T select numeric coordinates in native units. For reductions, K and Z are equivalent, as are L and T. Use a single pair of brackets per variable reference, with comma-separated specifications.
-
-Conditional expressions support `IF ... THEN ... ELSE ...`, comparisons (`GT`, `GE`, `LT`, `LE`, `EQ`, `NE`) and logical operators (`AND`, `OR`, `NOT`). An omitted `ELSE` means `MISSING`. Missing conditions also produce missing values.
-
-Calculated variables appear in the variable selector with the `(calculated)` suffix and can be visualized and animated like native variables. Compatible geographic grids are required; dimensions are broadcast by name. No automatic regridding or interpolation is performed.
-
-Long names and units are inferred automatically when the corresponding fields are left empty. Explicitly supplied metadata takes precedence. The original `long_name` is preserved for direct variable references, reductions, scalar selections and conditional masking when it can be inferred unambiguously, without adding operation-specific suffixes. Otherwise, the calculated variable name is used.
-
-Units are preserved for scalar selections and reductions (`@min`, `@max`, `@ave`, `@sum`, `@std`), while `@var` squares the units. Conditional expressions inherit units from their result branches when unambiguous. Units are also inferred for supported arithmetic expressions when possible. Inference is conservative: ambiguous units are left empty, and no automatic unit conversion or equivalence checking is performed.
-
-Definitions are evaluated on demand, without materializing the full multidimensional result. The Estimate control reports approximate source reads and decoded data volume per horizontal frame, together with the inferred or explicitly supplied long name and units. Reductions may be expensive, especially on remote datasets.
-
-Each definition must use a new name. Native and calculated variables cannot be overwritten; circular and forward references are rejected. Delete dependent variables first. Calculated variables are retained for the current dataset session only.
-
-Calculation errors are reported as concise messages in the Status panel. Full Python tracebacks remain available in the browser developer console for debugging.
+Define lazy calculated variables using Ferret-inspired `LET` expressions, including weighted averages (`@AVE`) and definite integrals (`@DIN`). The original dataset is never modified. See the [Calculations help](docs/calculations.md), also displayed directly by the application's Help button.
 
 ## Architecture and privacy
 
@@ -116,4 +84,4 @@ Built with [Pyodide](https://pyodide.org/), [VTK](https://vtk.org/), [NumPy](htt
 
 ## License
 
-The application is intended for distribution under the CeCILL Free Software License, version 2.1 (SPDX: `CECILL-2.1`). See [LICENSE](LICENSE). Third-party libraries and datasets retain their respective licenses. The software is provided as is, subject to the warranty and liability limitations in the license.
+The application is intended for distribution under the CeCILL Free Software License, version 2.1 (SPDX: `CECILL-2.1`). See [LICENSE](../LICENSE). Third-party libraries and datasets retain their respective licenses. The software is provided as is, subject to the warranty and liability limitations in the license.
