@@ -33,6 +33,8 @@ The redevelopment was assisted by ChatGPT, building on the original VTK_Mapper s
 
 <img src="captures/capture2.png" width="600">
 
+<img src="captures/capture3.png" width="600">
+
 ## Data access
 
 The viewer supports both local and remote NetCDF datasets through the same interface.
@@ -49,7 +51,7 @@ Remote server availability is checked before opening a dataset, with a timeout f
 
 ## Calculations
 
-Define lazy calculated variables using Ferret-inspired `LET` expressions, including weighted averages (`@AVE`) and definite integrals (`@DIN`). The original dataset is never modified. See the [Calculations help](docs/calculations.md), also displayed directly by the application's Help button.
+Define lazy calculated variables using Ferret-inspired `LET` expressions, including weighted averages (`@AVE`) and definite integrals (`@DIN`). The original dataset is never modified. See the [Calculations help](v51/docs/calculations.md), also displayed directly by the application's Help button.
 
 ## Architecture and privacy
 
