@@ -233,3 +233,11 @@ header.navbar { justify-content: flex-start; gap: 8px; padding-left: 12px; }
 #calculated-help-dialog pre { background: #f4f6f8; padding: 10px; border-radius: 4px; }
 #calculated-help-dialog h6 { margin-top: 16px; }
 #calculated-help-dialog .btn-close { margin: 0; }
+
+/* Export control overlays the viewport without affecting its size. */
+#save-png { position: absolute; top: 0; right: 0; width: 48px; height: 48px; z-index: 2; margin: 0; }
+
+#save-png { opacity: 0; pointer-events: none; background: rgba(30, 30, 30, .75); color: white; border: 0; padding: 6px; line-height: 1; }
+/* Only the corner button itself activates the reveal. */
+#save-png:not(:disabled) { pointer-events: auto; }
+#save-png:not(:disabled):hover, #save-png:focus-visible { opacity: 1; }

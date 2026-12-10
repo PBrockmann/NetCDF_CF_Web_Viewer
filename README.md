@@ -24,6 +24,7 @@ Wait for initialization, then drag and drop a local NetCDF file, a THREDDS catal
 - Continuous and discrete color scales, automatic or manual levels, and Nicopal and available VTK palettes.
 - Cell picking with Shift + left click, displaying values and grid coordinates.
 - Ferret-inspired calculated variables, multivariable arithmetic, conditional expressions, scalar selections and dimension reductions.
+- Export the current view at native rendering resolution as a PNG image, including geographic axes, variable title, dimension information and colorbar, using the camera icon revealed when hovering over the upper-right corner of the viewport.
 
 The redevelopment was assisted by ChatGPT, building on the original VTK_Mapper source code and expertise.
 
@@ -51,7 +52,7 @@ Remote server availability is checked before opening a dataset, with a timeout f
 
 ## Calculations
 
-Define lazy calculated variables using Ferret-inspired `LET` expressions, including weighted averages (`@AVE`) and definite integrals (`@DIN`). The original dataset is never modified. See the [Calculations help](v51/docs/calculations.md), also displayed directly by the application's Help button.
+Define lazy calculated variables using Ferret-inspired `LET` expressions, including weighted averages (`@AVE`) and definite integrals (`@DIN`). The original dataset is never modified. See the [Calculations help](docs/calculations.md), also displayed directly by the application's Help button.
 
 ## Architecture and privacy
 

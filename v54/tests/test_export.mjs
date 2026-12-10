@@ -1,0 +1,12 @@
+import assert from 'node:assert/strict';
+import {paintLegend} from '../exportView.js';
+const stops=[];
+const ctx={createLinearGradient:()=>({addColorStop:(...args)=>stops.push(args)}),fillRect(){}};
+paintLegend(ctx,'linear-gradient(to right, rgb(0, 0, 0) 0% 50%, rgb(255, 255, 255) 50% 100%)',0,0,100,14);
+assert.deepEqual(stops.map(s=>s[0]),[0,.5,.5,1]);
+stops.length=0;
+paintLegend(ctx,'linear-gradient(to right, rgb(0, 0, 0), rgb(100, 100, 100), rgb(255, 255, 255))',0,0,100,14);
+assert.deepEqual(stops.map(s=>s[0]),[0,.5,1]);
+paintLegend(ctx,'rgb(1, 2, 3)',0,0,100,14);
+assert.equal(ctx.fillStyle,'rgb(1, 2, 3)');
+console.log('PNG colorbar checks passed');

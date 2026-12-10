@@ -1,3 +1,15 @@
+## v54
+
+- Reveal the PNG export button only in the upper-right corner of the viewport.
+
+## v53
+
+- Export PNG with white margins, dynamically sized metadata and a hover-only camera button.
+
+## v52
+
+- Add PNG export of the current view with geographic labels, metadata and colorbar.
+
 ## v51
 
 - Add CF-weighted @DIN and @AVE; share Markdown calculation help and simplify level controls.

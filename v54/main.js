@@ -1,3 +1,4 @@
+import {saveView} from './exportView.js';
 import {statusError, unwrapCalculation} from './errorReporting.js';
 import {createBackgroundSphere} from './backgroundSphere.js';
 import {installSphericalClipping, isFrontHemisphere} from './sphericalClipping.js';
@@ -742,6 +743,7 @@ async function update(animation = false) {
         $('slice-title').textContent = variable.axes.map(axis => `${axis.name}: ${axisDescription(axis, indices[axis.name] ?? 0)}`).join('\n');
         $('units').textContent = info.units;
         displayed = {variable, indices, units: info.units, reduced: [], selected: {}};
+        $('save-png').disabled = false;
         if (picked && picked.name !== variable.name) clearPick();
         if (picked) {
             if (geometryChanged) { highlightCell(pickedIndex(picked.flat)); await win.render(); }
@@ -995,6 +997,16 @@ async function changeCalculated(remove = false, estimate = false) {
 }
 
 function bindEvents() {
+    $('save-png').onclick = async () => {
+        if (!ready || !displayed || busy || resizing) return;
+        busy = true;
+        $('save-png').disabled = true;
+        try {
+            const name = displayed.variable.name.replace(/[^a-zA-Z0-9_.-]/g, '_');
+            await saveView({render: () => win.render(), filename: name + '.png'});
+        } catch (error) { report(error); }
+        finally { busy = false; $('save-png').disabled = false; scheduleCanvasResize(); }
+    };
     $('estimate-calculated').onclick = () => changeCalculated(false, true);
     $('define-calculated').onclick = () => changeCalculated();
     $('delete-calculated').onclick = () => changeCalculated(true);
@@ -1185,7 +1197,7 @@ async function initialize() {
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
     for (const name of ['dataset.py', 'grid.py', 'calculations.py', 'error_reporting.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=51.0', {cache: 'no-store'});
+        const response = await fetch('python/' + name + '?rev=54.0', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }
