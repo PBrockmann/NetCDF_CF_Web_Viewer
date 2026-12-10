@@ -4,7 +4,7 @@ import re
 import operator
 import numpy as np
 
-OPS = {'min', 'max', 'ave', 'sum', 'var', 'std'}
+OPS = {'min', 'max', 'ave', 'sum', 'var', 'std', 'din'}
 FUN = {'sqrt': np.sqrt, 'log10': np.log10, 'log': np.log, 'abs': np.abs, 'exp': np.exp}
 BIN = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv, ast.Pow: operator.pow}
 
@@ -43,20 +43,59 @@ def select_index(axis, alias, value):
     return int(np.argmin(distance))
 
 
-def reduce_stream(slices, op):
+def compute_axis_weights(axis):
+    """Positive cell widths from CF bounds or midpoint interfaces."""
+    n = axis['size']
+    x = np.asarray(axis.get('coordinates', []), dtype=float)
+    if x.shape != (n,) or not np.isfinite(x).all() or n == 0:
+        raise ValueError('Missing or invalid physical coordinates: ' + axis['name'])
+    dx = np.diff(x)
+    if n > 1 and not (np.all(dx > 0) or np.all(dx < 0)):
+        raise ValueError('Non-monotonic coordinate: ' + axis['name'])
+    if 'bounds' in axis:
+        b = np.asarray(axis['bounds'], dtype=float)
+        if b.shape != (n, 2) or not np.isfinite(b).all():
+            raise ValueError('Invalid CF bounds: ' + axis['name'])
+        w = np.abs(b[:, 1] - b[:, 0])
+        if np.any(x < b.min(axis=1)) or np.any(x > b.max(axis=1)):
+            raise ValueError('Coordinate outside CF bounds: ' + axis['name'])
+        origin = 'CF bounds'
+    else:
+        if n < 2: raise ValueError('Cannot infer bounds for single level: ' + axis['name'])
+        edges = np.r_[x[0]-dx[0]/2, x[:-1]+dx/2, x[-1]+dx[-1]/2]
+        w = np.abs(np.diff(edges))
+        origin = 'Inferred bounds'
+    unit = str(axis.get('units', '')).strip()
+    if axis['kind'] == 'time':
+        base = re.split(r'\s+since\s+', unit, flags=re.I)[0].lower()
+        factors = {'s':1,'sec':1,'second':1,'seconds':1,'min':60,'minute':60,'minutes':60,'h':3600,'hour':3600,'hours':3600,'d':86400,'day':86400,'days':86400,'ms':.001,'millisecond':.001,'milliseconds':.001}
+        if base not in factors: raise ValueError('Unsupported time units: ' + unit)
+        w *= factors[base]; unit = 's'
+    else:
+        factors = {'m':1,'meter':1,'meters':1,'metre':1,'metres':1,'km':1000,'cm':.01,'mm':.001}
+        if unit.lower() in factors: w *= factors[unit.lower()]; unit = 'm'
+    if not unit: raise ValueError('Missing axis units: ' + axis['name'])
+    if not np.isfinite(w).all() or np.any(w <= 0): raise ValueError('Invalid cell widths: ' + axis['name'])
+    return w, unit, origin
+
+
+def reduce_stream(slices, op, weights=None):
     """One slice at a time; Welford variance, ignoring missing values."""
-    count = result = m2 = None
-    for a in slices:
+    count = result = m2 = denominator = None
+    for i, a in enumerate(slices):
         good = np.isfinite(a)
         if count is None:
             count = np.zeros(a.shape, dtype=np.int64)
             result = np.zeros(a.shape, dtype=float)
             if op in ('var','std'): m2 = np.zeros_like(result)
+            if op == 'ave': denominator = np.zeros_like(result)
         if op in ('min','max'):
             result = np.where(good, np.where(count == 0, a, (np.minimum if op=='min' else np.maximum)(result,a)), result)
             count += good
-        elif op in ('sum','ave'):
-            result += np.where(good,a,0)
+        elif op in ('sum','ave','din'):
+            weight = weights[i] if weights is not None else 1.0
+            result += np.where(good,a,0) * weight
+            if op == 'ave': denominator += good * weight
             count += good
         else:
             count += good
@@ -64,7 +103,7 @@ def reduce_stream(slices, op):
             result += delta / np.maximum(count,1)
             m2 += delta * np.where(good,a-result,0)
     if count is None: raise ValueError('Empty reduction axis')
-    if op == 'ave': result /= np.maximum(count,1)
+    if op == 'ave': result /= np.where(denominator > 0, denominator, 1)
     if op in ('var','std'):
         result = m2 / np.maximum(count,1)
         if op == 'std': result = np.sqrt(np.maximum(result,0))
@@ -139,7 +178,7 @@ def parse(rhs):
     except SyntaxError as exc: raise ValueError('Invalid calculated expression') from exc
 
 
-def infer_metadata(tree, refs):
+def infer_metadata(tree, refs, weights):
     """Infer labels and units from validated AST, without reading data.
 
     Unit signatures retain exact source strings as opaque factors. This is
@@ -154,8 +193,12 @@ def infer_metadata(tree, refs):
             if sig is None and unit:
                 sig = {} if unit == '1' else {unit: 1}
             label = str(getattr(v, 'long_name', '') or '')
-            for _, op in reductions:
+            for d, op in reductions:
                 if op == 'var' and sig is not None: sig = {u: 2*p for u,p in sig.items()}
+                if op == 'din' and sig is not None:
+                    unit = weights[(n.id, d)][1]
+                    sig = sig.copy()
+                    if unit != '1': sig[unit] = sig.get(unit, 0) + 1
             return sig, label, False
         if isinstance(n, ast.Constant): return None, '', False
         if isinstance(n, ast.IfExp):
@@ -195,7 +238,7 @@ class CalculatedVariable:
     dtype = np.dtype('float64')
     def __init__(self, dataset, name, rhs, label, units, axis_reader):
         self.tree, specs = parse(rhs)
-        self.refs = {}; self.dependencies = set(); self.dataset = dataset
+        self.weights = {}; self.refs = {}; self.dependencies = set(); self.dataset = dataset
         self.long_name = label or name; self.units = units
         self.dimensions = (); self.coordinates = ''; self.horizontal = None
         def reference(key):
@@ -218,7 +261,11 @@ class CalculatedVariable:
             reductions, selected = [], {}
             if spec:
                 hd = set(d for c in xy or () for d in c.dimensions)
-                reductions, selected = parse_axes(spec, axis_reader(v, hd))
+                axes = axis_reader(v, hd)
+                reductions, selected = parse_axes(spec, axes)
+                for d, op in reductions:
+                    if op in ('ave', 'din'):
+                        self.weights[(key,d)] = compute_axis_weights(next(a for a in axes if a['name'] == d))
             dims = tuple(d for d in v.dimensions if d not in selected and d not in dict(reductions))
             self.dimensions = tuple(dict.fromkeys(self.dimensions + dims))
             self.refs[key] = (v, dims, reductions, selected)
@@ -235,7 +282,7 @@ class CalculatedVariable:
             elif isinstance(n, ast.Call) and isinstance(n.func,ast.Name) and n.func.id in FUN and len(n.args)==1 and not n.keywords: validate(n.args[0])
             else: raise ValueError('Unsupported calculated expression')
         validate(self.tree)
-        signature, inferred_label = infer_metadata(self.tree, self.refs)
+        signature, inferred_label = infer_metadata(self.tree, self.refs, self.weights)
         self.long_name = label.strip() or inferred_label or name
         self.units = units.strip() or format_units(signature)
         self._unit_signature = ({units.strip(): 1} if units.strip() != "1" else {}) if units.strip() else signature
@@ -279,7 +326,7 @@ class CalculatedVariable:
                 d,op = reductions[level]
                 def slices():
                     for i in range(len(self.dataset.dimensions[d])): ix[d]=i; yield calc(level-1)
-                return reduce_stream(slices(),op)
+                return reduce_stream(slices(),op,self.weights[(name,d)][0] if (name,d) in self.weights else None)
             a = calc(len(reductions)-1)
             ordered = [d for d in outdims if d in remaining]
             a = a.transpose([remaining.index(d) for d in ordered])

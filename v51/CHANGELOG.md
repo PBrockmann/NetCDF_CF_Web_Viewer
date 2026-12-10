@@ -1,3 +1,7 @@
+## v51
+
+- Add CF-weighted @DIN and @AVE; share Markdown calculation help and simplify level controls.
+
 ## v50
 
 - Preserve source long names without generated reduction, selection or masking suffixes.

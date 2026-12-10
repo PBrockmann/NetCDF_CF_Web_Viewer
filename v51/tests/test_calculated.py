@@ -9,7 +9,7 @@ class V:
 class D:
     dimensions={'t':range(2),'y':range(2),'x':range(2)}
     variables={'lat':V([0,1],('y',),units='degrees_north'),'lon':V([0,1],('x',),units='degrees_east'),'phis':V(np.ma.array([[1,0],[2,3]],mask=[[0,0],[1,0]]),('y','x')),'precip':V(np.arange(8).reshape(2,2,2),('t','y','x'))}
-def axes(v,hd): return [dict(name=d,kind='time',size=2) for d in v.dimensions if d=='t']
+def axes(v,hd): return [dict(name=d,kind='time',size=2,coordinates=[0,1],units='days since 2000-01-01') for d in v.dimensions if d=='t']
 class Tests(unittest.TestCase):
     def setUp(self): self.d=DatasetView(D())
     def define(self,e): return self.d.variables[self.d.define(e,'','',axes)]

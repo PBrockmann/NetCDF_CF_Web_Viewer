@@ -115,8 +115,11 @@ def operation_axes(v, dims):
             candidates.sort(key=lambda c: ' since ' not in str(getattr(c, 'units', '')).lower())
         if candidates:
             coord = candidates[0]
+            axis['units'] = getattr(coord, 'units', '')
             axis['coordinates'] = np.ma.asarray(coord[:], dtype=float).filled(np.nan)
-            bounds = nc.variables.get(getattr(coord, 'bounds', ''))
+            bounds_name = getattr(coord, 'bounds', '')
+            bounds = nc.variables.get(bounds_name)
+            if bounds_name: axis['bounds'] = []
             if bounds is not None and bounds.shape == (axis['size'], 2) and bounds.dimensions[0] == d:
                 axis['bounds'] = np.ma.asarray(bounds[:], dtype=float).filled(np.nan)
         axes.append(axis)
@@ -213,4 +216,4 @@ def estimate_calculated(expression, label, units):
     v = nc.prepare(expression, label, units, operation_axes)[1]
     grid(nc, v)
     reads, volume = v.estimate()
-    return json.dumps(dict(reads=reads, volume=volume, long_name=v.long_name, units=v.units))
+    return json.dumps(dict(reads=reads, volume=volume, long_name=v.long_name, units=v.units, weighting=[f"{d}: {origin} ({unit})" for (_,d), (_,unit,origin) in v.weights.items()]))

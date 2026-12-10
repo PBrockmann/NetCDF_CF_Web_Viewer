@@ -49,31 +49,7 @@ Remote server availability is checked before opening a dataset, with a timeout f
 
 ## Calculations
 
-The Calculations panel uses a Ferret-inspired `LET` syntax to define new variables from native or previously calculated dataset variables. The original dataset is never modified.
-
-Examples:
-
-```text
-let temp_celsius = temp - 273.15
-let temp_mean = temp[t=@ave]
-let temp_max = temp[k=@max]
-let temp_mean_max = temp[t=@max,z=@ave]
-let temp_surface = temp[k=1]
-let temp_level = temp[z=36]
-let temp_anomaly = temp - temp[t=@ave]
-let wind_speed = sqrt(u*u + v*v)
-let precip_continentale = if phis GT 0 then precip*86400
-```
-
-Supported reductions: `@min`, `@max`, `@ave`, `@sum`, `@var`, `@std`. Reductions are evaluated left to right, ignore missing values and are unweighted; variance is population variance. K/L select one-based vertical/time indices, while Z/T select numeric coordinates in native units. For reductions, K and Z are equivalent, as are L and T. Use a single pair of brackets per variable reference, with comma-separated specifications.
-
-Conditional expressions support `IF ... THEN ... ELSE ...`, comparisons (`GT`, `GE`, `LT`, `LE`, `EQ`, `NE`) and logical operators (`AND`, `OR`, `NOT`). An omitted `ELSE` means `MISSING`. Missing conditions also produce missing values.
-
-Calculated variables appear in the variable selector with the `(calculated)` suffix and can be visualized and animated like native variables. Long names and units can be supplied manually. Compatible geographic grids are required; dimensions are broadcast by name. No automatic regridding or interpolation is performed.
-
-Definitions are evaluated on demand, without materializing the full multidimensional result. The Estimate control reports approximate source reads and decoded data volume per horizontal frame. Reductions may be expensive, especially on remote datasets.
-
-Each definition must use a new name. Native and calculated variables cannot be overwritten; circular and forward references are rejected. Delete dependent variables first. Calculated variables are retained for the current dataset session only.
+Define lazy calculated variables using Ferret-inspired `LET` expressions, including weighted averages (`@AVE`) and definite integrals (`@DIN`). The original dataset is never modified. See the [Calculations help](docs/calculations.md), also displayed directly by the application's Help button.
 
 ## Architecture and privacy
 

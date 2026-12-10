@@ -981,7 +981,7 @@ async function changeCalculated(remove = false, estimate = false) {
             py.globals.set('calc_label', $('calculated-label').value.trim());
             py.globals.set('calc_units', $('calculated-units').value.trim());
             const info = unwrapCalculation(await py.runPythonAsync('calculation_result(estimate_calculated, calc_expression, calc_label, calc_units)'));
-            const message = `${info.reads} source reads per frame\n~${(info.volume / 1e9).toFixed(3)} GB decoded data per frame\nLong name: ${info.long_name}\nUnits: ${info.units || "Undetermined"}`;
+            const message = `${info.reads} source reads per frame\n~${(info.volume / 1e9).toFixed(3)} GB decoded data per frame\nLong name: ${info.long_name}\nUnits: ${info.units || "Undetermined"}${info.weighting?.length ? "\nWeights: " + info.weighting.join("; ") : ""}`;
             log(message);
             if (estimate) return;
             if ((info.volume > 0.5e9 || info.reads >= 100) && !window.confirm(message + '\nDefine variable?')) return;
@@ -998,7 +998,25 @@ function bindEvents() {
     $('estimate-calculated').onclick = () => changeCalculated(false, true);
     $('define-calculated').onclick = () => changeCalculated();
     $('delete-calculated').onclick = () => changeCalculated(true);
-    $('calculated-help').onclick = () => $('calculated-help-dialog').showModal();
+    $('calculated-help').onclick = async () => {
+        const target = $('calculations-documentation');
+        $('calculated-help-dialog').showModal();
+        if (target.dataset.loaded) return;
+        target.textContent = 'Loading documentation…';
+        try {
+            const response = await fetch('docs/calculations.md');
+            if (!response.ok) throw new Error('HTTP ' + response.status);
+            const markdown = await response.text();
+            try {
+                const {marked} = await import('https://cdn.jsdelivr.net/npm/marked@15.0.12/lib/marked.esm.js');
+                target.innerHTML = marked.parse(markdown);
+            } catch (error) {
+                const pre = document.createElement('pre'); pre.textContent = markdown;
+                target.replaceChildren(pre);
+            }
+            target.dataset.loaded = 'true';
+        } catch (error) { target.textContent = 'Unable to load documentation: ' + error.message; }
+    };
     for (const id of ['calculated-expression','calculated-label','calculated-units'])
         for (const type of ['keydown','keyup']) $(id).addEventListener(type, e => e.stopPropagation());
     // Clear only the displayed message, without changing application state.
@@ -1167,7 +1185,7 @@ async function initialize() {
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
     for (const name of ['dataset.py', 'grid.py', 'calculations.py', 'error_reporting.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=50.0', {cache: 'no-store'});
+        const response = await fetch('python/' + name + '?rev=51.0', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }
