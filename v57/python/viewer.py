@@ -1,5 +1,6 @@
 """Read CF datasets and transfer visible cells to the VTK renderer."""
 import json
+from cf_diagnostics import rejection_summary
 from error_reporting import calculation_result
 import numpy as np
 from netCDF4 import Dataset, num2date
@@ -80,7 +81,8 @@ def open_file(path):
     diagnostics = []
     variables = json.loads(list_variables(diagnostics))
     return json.dumps(dict(variables=variables, diagnostics=diagnostics,
-                           default_variable=default_variable(nc, variables)))
+                           default_variable=default_variable(nc, variables),
+                           rejection_summary=rejection_summary(nc, diagnostics) if not variables else ""))
 
 
 def default_variable(dataset, variables):

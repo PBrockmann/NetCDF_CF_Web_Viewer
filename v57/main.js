@@ -917,15 +917,7 @@ pyodide_http.patch_all()`);
         $('calculated-label').value = '';
         $('calculated-units').value = '';
         if (!variables.length) {
-            // Group identical failures to keep the Status panel readable.
-            const groups = new Map();
-            for (const item of result.diagnostics) {
-                const detail = [item.grid, item.reason].filter(Boolean).join('\n');
-                if (!groups.has(detail)) groups.set(detail, []);
-                groups.get(detail).push(item.name);
-            }
-            log('No supported CF cell variable found\n\n' +
-                [...groups].map(([detail, names]) => names.join(', ') + ':\n' + detail).join('\n\n'));
+            log(result.rejection_summary);
             return;
         }
         selectedGrid = result.diagnostics.find(item => item.name === result.default_variable)?.grid || '';
@@ -1216,8 +1208,8 @@ async function initialize() {
     viewportObserver = new ResizeObserver(scheduleCanvasResize);
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
-    for (const name of ['dataset.py', 'grid.py', 'calculations.py', 'error_reporting.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=56.0', {cache: 'no-store'});
+    for (const name of ['dataset.py', 'grid.py', 'calculations.py', 'error_reporting.py', 'cf_diagnostics.py', 'viewer.py']) {
+        const response = await fetch('python/' + name + '?rev=57.0', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }
