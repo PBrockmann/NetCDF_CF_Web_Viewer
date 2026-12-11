@@ -880,6 +880,7 @@ async function load(file) {
     busy = true;
     $('controls').disabled = true;
     log(`Reading ${label}…`);
+    let selectedGrid = '';
     try {
         let path = '/input.nc';
         if (remote) {
@@ -902,14 +903,32 @@ pyodide_http.patch_all()`);
         if (py.FS.analyzePath('/input.nc').exists) py.FS.unlink('/input.nc');
         if (!remote) py.FS.writeFile(path, new Uint8Array(await file.arrayBuffer()));
         py.globals.set('input_path', path);
-        variables = JSON.parse(await py.runPythonAsync('open_file(input_path)'));
+        const result = JSON.parse(await py.runPythonAsync('open_file(input_path)'));
+        variables = result.variables;
+        console.groupCollapsed('CF grid detection: ' + label);
+        for (const item of result.diagnostics) {
+            console.log(item.name, item.accepted ? 'Accepted' : item.reason, item.grid || '');
+        }
+        console.groupEnd();
         $('filename').textContent = remote ? new URL(path).pathname.split('/').pop() : label;
         $('filename').title = remote ? path : label;
-        populateVariables();
+        populateVariables(result.default_variable);
         $('calculated-expression').value = '';
         $('calculated-label').value = '';
         $('calculated-units').value = '';
-        if (!variables.length) throw Error('No supported CF cell variable found');
+        if (!variables.length) {
+            // Group identical failures to keep the Status panel readable.
+            const groups = new Map();
+            for (const item of result.diagnostics) {
+                const detail = [item.grid, item.reason].filter(Boolean).join('\n');
+                if (!groups.has(detail)) groups.set(detail, []);
+                groups.get(detail).push(item.name);
+            }
+            log('No supported CF cell variable found\n\n' +
+                [...groups].map(([detail, names]) => names.join(', ') + ':\n' + detail).join('\n\n'));
+            return;
+        }
+        selectedGrid = result.diagnostics.find(item => item.name === result.default_variable)?.grid || '';
         axes();
         lastProjection = undefined;
     } catch (error) {
@@ -919,7 +938,8 @@ pyodide_http.patch_all()`);
         busy = false;
         $('controls').disabled = !variables.length;
     }
-    await update();
+    const success = await update();
+    if (success && selectedGrid) log(selectedGrid + '\n\n' + $('status').textContent);
 }
 
 // Resize the sidebar without touching the camera or canvas attributes.
@@ -1197,7 +1217,7 @@ async function initialize() {
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
     for (const name of ['dataset.py', 'grid.py', 'calculations.py', 'error_reporting.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=54.0', {cache: 'no-store'});
+        const response = await fetch('python/' + name + '?rev=56.0', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }

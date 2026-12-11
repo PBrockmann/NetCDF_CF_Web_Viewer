@@ -77,25 +77,64 @@ def open_file(path):
         nc.close()
     nc = None
     nc = DatasetView(open_dataset(path))
-    return list_variables()
+    diagnostics = []
+    variables = json.loads(list_variables(diagnostics))
+    return json.dumps(dict(variables=variables, diagnostics=diagnostics,
+                           default_variable=default_variable(nc, variables)))
 
 
-def list_variables():
+def default_variable(dataset, variables):
+    """Prefer the last displayable variable not referenced as CF bounds."""
+    bounds = {str(getattr(v, 'bounds', '')).strip()
+              for v in dataset.variables.values()}
+    return next((v['name'] for v in reversed(variables) if v['name'] not in bounds),
+                variables[-1]['name'] if variables else None)
+
+
+def grid_description(v):
+    """Describe the selected coordinates without reading their arrays again."""
+    lon, lat = coordinates(nc, v)
+    rect = lon.ndim == lat.ndim == 1 and lon.dimensions != lat.dimensions
+    kind = 'Rectilinear' if rect else ('Generic' if lon.ndim == 1 else 'Curvilinear')
+    dims = lat.dimensions + lon.dimensions if rect else lon.dimensions
+    def describe(c):
+        name = next((n for n, item in nc.variables.items() if item is c), '?')
+        bound = getattr(c, 'bounds', '')
+        source = bound if bound in nc.variables else ('reconstructed' if rect else 'missing')
+        if bound and bound not in nc.variables:
+            source += f' (reference not found: {bound})'
+        return f'{name} {c.dimensions}; bounds: {source}'
+    return f'Grid type: {kind}\nLongitude: {describe(lon)}\nLatitude: {describe(lat)}\nHorizontal dimensions: {dims}'
+
+
+def list_variables(diagnostics=None):
     result = []
     for name, v in nc.variables.items():
         if v.dtype.kind not in 'iuf':
+            if diagnostics is not None:
+                diagnostics.append(dict(name=name, reason='Non-numeric variable'))
             continue
         try:
             dims, _, _ = grid(nc, v)
             if set(v.dimensions) == set(dims) and name in dims:
+                if diagnostics is not None: diagnostics.append(dict(name=name, reason='Dimension coordinate'))
                 continue
             if getattr(v, 'standard_name', '') in ('latitude', 'longitude'):
+                if diagnostics is not None: diagnostics.append(dict(name=name, reason='Geographic coordinate'))
                 continue
             if name.lower() in ('lat', 'lon', 'latitude', 'longitude'):
+                if diagnostics is not None: diagnostics.append(dict(name=name, reason='Geographic coordinate'))
                 continue
             result.append(dict(name=name, calculated=isinstance(v, CalculatedVariable), label=getattr(v, 'long_name', name), units=getattr(v, 'units', ''), axes=[axis_metadata(nc, v, d) for d in v.dimensions if d not in dims]))
-        except (ValueError, KeyError, IndexError, TypeError):
-            pass
+            if diagnostics is not None:
+                diagnostics.append(dict(name=name, grid=grid_description(v), accepted=True))
+        except (ValueError, KeyError, IndexError, TypeError) as error:
+            if diagnostics is not None:
+                try:
+                    description = grid_description(v)
+                except (ValueError, KeyError, IndexError, TypeError):
+                    description = ''
+                diagnostics.append(dict(name=name, grid=description, reason=str(error)))
     return json.dumps(result)
 
 

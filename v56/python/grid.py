@@ -11,7 +11,7 @@ def bounds(nc, v, latitude=False):
         return array(nc.variables[v.bounds])
     a = array(v)
     if a.ndim != 1 or len(a) < 2:
-        raise ValueError('Explicit CF bounds required')
+        raise ValueError(bounds_issue(nc, v) or 'Explicit CF bounds required')
     if not latitude:
         a = np.rad2deg(np.unwrap(np.deg2rad(a)))
     d = np.diff(a)
@@ -38,6 +38,16 @@ def coordinates(nc, v):
     return (find('longitude'), find('latitude'))
 
 
+def bounds_issue(nc, coord):
+    name = getattr(coord, 'bounds', '')
+    label = getattr(coord, 'name', getattr(coord, 'standard_name', 'coordinate'))
+    if not name:
+        return f'{label}: missing CF bounds attribute'
+    if name not in nc.variables:
+        return f'{label}: referenced CF bounds variable not found: {name}'
+    return None
+
+
 def grid(nc, v):
     lon, lat = coordinates(nc, v)
     # Rectilinear grids: construct one quadrilateral per cell.
@@ -50,10 +60,11 @@ def grid(nc, v):
     if lon.dimensions != lat.dimensions:
         raise ValueError('Incompatible coordinates')
     if not all((getattr(c, 'bounds', '') in nc.variables for c in (lon, lat))):
-        raise ValueError('CF polygon bounds required')
+        raise ValueError('CF polygon bounds required; ' + '; '.join(
+            issue for c in (lon, lat) if (issue := bounds_issue(nc, c))))
     a, b = (array(nc.variables[lon.bounds]), array(nc.variables[lat.bounds]))
     if a.shape != b.shape or a.shape[:-1] != lon.shape or a.shape[-1] < 3:
-        raise ValueError('Invalid polygon bounds')
+        raise ValueError(f'Invalid polygon bounds: {lon.bounds} {a.shape}, {lat.bounds} {b.shape}; expected matching shapes {lon.shape} + (vertices >= 3,)')
     return (lon.dimensions, a, b)
 
 
