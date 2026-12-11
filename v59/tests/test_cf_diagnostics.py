@@ -29,6 +29,7 @@ class CFDiagnostics(unittest.TestCase):
         diagnostics = [dict(name=n, grid=desc, reason=reason) for n in ('thetao', 'nav_lon', 'nav_lat')]
         diagnostics.append(dict(name='time_centered', reason='No geographic longitude'))
         summary = rejection_summary(nc, diagnostics)
+        self.assertTrue(summary.startswith('No displayable variable found.\n\n'))
         self.assertIn('Variables:\n  thetao\n', summary)
         self.assertIn('  bounds_nav_lon\n  bounds_nav_lat', summary)
         self.assertNotIn('time_centered', summary)

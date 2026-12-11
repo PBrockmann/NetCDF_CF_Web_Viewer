@@ -1,6 +1,10 @@
 // Keep detailed diagnostics in the console, not in the Status panel.
 export function statusError(error) {
     const message = String(error?.message ?? error);
+    // CF rejection summaries are user-facing diagnostics, not tracebacks.
+    if (/^No displayable variable found\.(?:\r?\n|$)/.test(message)) {
+        return message.trim();
+    }
     if (/Traceback \(most recent call last\):|PythonError:/.test(message)) {
         const lines = message.trim().split(/\r?\n/);
         const last = lines[lines.length - 1].trim();
