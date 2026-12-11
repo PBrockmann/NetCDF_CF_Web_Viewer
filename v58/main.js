@@ -1209,7 +1209,7 @@ async function initialize() {
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
     for (const name of ['dataset.py', 'grid.py', 'calculations.py', 'error_reporting.py', 'cf_diagnostics.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=57.0', {cache: 'no-store'});
+        const response = await fetch('python/' + name + '?rev=58.0', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }

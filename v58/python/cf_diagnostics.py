@@ -53,5 +53,6 @@ def rejection_summary(dataset, diagnostics):
             title = 'Missing geographic coordinates' if reason.startswith('No geographic ') else 'Grid decoding failed'
             detail = '\n'.join(filter(None, (description, reason)))
         variables = textwrap.fill(', '.join(names), width=58, initial_indent='  ', subsequent_indent='  ', break_long_words=False, break_on_hyphens=False)
-        sections.append(f'[{i}] {title}\n\nVariables:\n{variables}\n\n{detail}')
+        heading = f'[{i}] {title}' if len(groups) > 1 else title
+        sections.append(f'{heading}\n\nVariables:\n{variables}\n\n{detail}')
     return 'No supported CF cell variable found.' + ('\n\n' + '\n\n----------------------------------------\n\n'.join(sections) if sections else '\n\nNo displayable data variables. See browser console for details.')
