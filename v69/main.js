@@ -1,3 +1,4 @@
+import {uniqueCells} from './isobands.js';
 import {saveView} from './exportView.js';
 import {statusError, unwrapCalculation} from './errorReporting.js';
 import {createBackgroundSphere} from './backgroundSphere.js';
@@ -26,6 +27,49 @@ let busy = false;
 let ready = false;
 let boundariesAdded = false;
 let activeScalars, activePoly, activeMapper, rawValues;
+let meshCellIds, retainedCells;
+let representation = "cells";
+let isobandPipeline = null;
+let meshDiagnostics = null, totalCells = 0;
+let lastMeshUpdate = null;
+
+// Diagnostics must never interrupt the rendering pipeline.
+function measured(read) {
+    try { return read(); } catch (error) { console.warn('Mesh diagnostic:', error); return null; }
+}
+function scalarRange(values) {
+    let lo = Infinity, hi = -Infinity;
+    for (const v of values) { if (Number.isFinite(v)) { lo = Math.min(lo,v); hi = Math.max(hi,v); } }
+    return [lo,hi];
+}
+function meshStatus() {
+    if (!meshDiagnostics) return '';
+    const d = meshDiagnostics;
+    const fmt = v => v == null ? 'Unavailable' : String(v);
+    const range = r => r && Number.isFinite(r[0]) && Number.isFinite(r[1]) ? r.map(v => v.toPrecision(7)).join(' … ') : 'Unavailable';
+    const merged = d.before != null && d.after != null ? d.before - d.after : null;
+    return [`Representation: ${isIsobands() ? "Isobands" : "Cells"}`,
+        `Total cells: ${totalCells}`, `Valid cells: ${rawValues.length}`, `Displayed physical cells: ${meshCellIds.length}`,
+        `Excluded cells (mask / coordinates): ${totalCells - rawValues.length}`,
+        `Points before merge (unique cells): ${fmt(d.before)}`, `Points after merge: ${fmt(d.after)}`,
+        `Merged points: ${fmt(merged)}${merged != null && d.before ? ` (${(100*merged/d.before).toFixed(2)}%)` : ''}`,
+        'Merge tolerance: 1e-6 (absolute)',
+        `Output polygons: ${fmt(d.polygons)}`,
+        ...(d.cleanup ? [`Duplicate cells excluded: ${d.cleanup.duplicates}`, `Degenerate cells excluded: ${d.cleanup.degenerate}`, `Duplicate value conflicts: ${d.cleanup.conflicts}`, `Duplicate filter: ${d.filter}`] : []),
+        ...(lastMeshUpdate ? [
+            `Grid: ${lastMeshUpdate.grid_reused ? "reused" : "loaded"}`,
+            `Topology: ${lastMeshUpdate.topology_reused ? "reused" : `rebuilt (${lastMeshUpdate.topology_reason})`}`,
+            'Scalars: updated'
+        ] : []),
+        `Isoband topology cache: ${d.cached ? "enabled" : "native pipeline"}`,
+        `Cell scalar range: ${range(scalarRange(rawValues))}`,
+        `Point scalar range: ${range(d.range)}`,
+        ...Object.entries(d.timings || {}).map(([name, ms]) => `${name}: ${ms.toFixed(2)} ms`),
+        `Pipeline elapsed: ${d.ms.toFixed(2)} ms (excludes render)`].join('\n');
+}
+function publishMeshStatus() { const message = meshStatus(); if (message) log(message); }
+
+const isIsobands = () => representation === "isobands";
 let pickCoordinates, pickIndices, pickVertices, picked = null, pickObjects = [], pickActor;
 let displayed = null;
 let navigation, navigationKey, gridActor, gridObjects = [], gridKey = '';
@@ -43,7 +87,7 @@ function addActor(source, periodic = navigation?.periodic && lastProjection === 
         const copy = vtk.vtkActor();
         copy.setMapper(source.getMapper());
         copy.setProperty(source.getProperty());
-        copy.setPickable(source === actor);
+        copy.setPickable(source === actor ? 1 : 0);
         copy.setPosition(offset,0,0);
         renderer.addActor(copy); replicas.push(copy);
     }
@@ -74,7 +118,7 @@ function setGrid(lines, spherical = false) {
     const array=session.typedArrayInterface.toVTKAoSArray(new Float32Array(xyz),3,'Graticule');gridObjects.push(array);points.setData(array);
     const poly=create('vtkPolyData');poly.setPoints(points);poly.setLines(cells);
     const mapper=create('vtkPolyDataMapper');mapper.setInputData(poly);mapper.scalarVisibilityOff();
-    gridActor=create('vtkActor');gridActor.setMapper(mapper);gridActor.setPickable(false);
+    gridActor=create('vtkActor');gridActor.setMapper(mapper);gridActor.setPickable(0);
     const property=gridActor.getProperty();property.setColor(...pickerRGB('graticule-color'));property.setOpacity(.55);property.setAmbient(1);property.setDiffuse(0);
     renderer.addActor(gridActor);
 }
@@ -108,7 +152,7 @@ function pickedIndex(flat) {
     // The compacted IDs are sorted in original NetCDF order.
     let lo = 0, hi = pickIndices.length;
     while (lo < hi) { const mid = (lo + hi) >>> 1; if (pickIndices[mid] < flat) lo = mid + 1; else hi = mid; }
-    return pickIndices[lo] === flat ? lo : -1;
+    return pickIndices[lo] === flat && retainedCells.has(lo) ? lo : -1;
 }
 
 function highlightCell(id) {
@@ -150,7 +194,14 @@ async function pickCell(event) {
         const x = (event.clientX - rect.left) * canvas.width / rect.width;
         const y = canvas.height - 1 - (event.clientY - rect.top) * canvas.height / rect.height;
         await picker.pick(x, y, 0, renderer);
-        const id = Number(picker.getCellId());
+        let id = Number(picker.getCellId());
+        if (id >= 0 && isIsobands()) {
+            const ids = (isobandPipeline.triangles || isobandPipeline.triangle.getOutput()).getCellData().getArray("OriginalCellId");
+            if (!ids) throw Error("Original cell IDs unavailable");
+            id = Number(typeof ids.getTuple1 === "function" ? ids.getTuple1(id) : ids.getValue(id));
+            if (!Number.isInteger(id)) throw Error("Invalid original cell ID");
+        }
+        if (id >= 0 && !isIsobands()) id = meshCellIds[id] ?? -1;
         if (id < 0 || id >= pickIndices.length) { clearPick(); log('No cell selected'); await win.render(); return; }
         // Reject picks behind the same central plane used for rendering.
         if (lastProjection === 'sphere' && !isFrontHemisphere(renderer.getActiveCamera(), picker.getPickPosition())) {
@@ -182,6 +233,14 @@ function log(message) {
     $('status').scrollTop = 0;
     if (!ready) $('startup-status').textContent = message;
 }
+
+async function processingStage(message) {
+    log(message + '…');
+    $('processing-status').textContent = message + '…';
+    $('processing-overlay').hidden = false;
+    await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
+}
+function endProcessing() { $('processing-overlay').hidden = true; }
 
 function report(error) {
     log(statusError(error));
@@ -391,8 +450,144 @@ function createLookupTable(create, values) {
         hi: levelSettings.mode === 'discrete' ? levelSettings.count : hi };
 }
 
-function refreshScalars(refreshPalette = true) {
-    const values = mappedValues(rawValues);
+// Prepare one physical mesh for both representations. OriginalCellId indexes
+// the compact CF slice, not the cleaned VTK cell ordering.
+function originalCellIds(poly, count) {
+    const ids = poly.getCellData().getArray('OriginalCellId');
+    if (!ids) throw Error('Original cell IDs unavailable after cleaning');
+    return Int32Array.from({length: poly.getNumberOfCells()}, (_, i) => {
+        const id = Number(typeof ids.getTuple1 === 'function' ? ids.getTuple1(i) : ids.getValue(i));
+        if (!Number.isInteger(id) || id < 0 || id >= count) throw Error('Invalid original cell ID');
+        return id;
+    });
+}
+
+async function prepareMesh(create, fresh, xyz, values, n, projection) {
+    if (!frameBusy) await processingStage('Removing duplicate cells');
+    const started = performance.now();
+    const cleanup = uniqueCells(xyz, values, n, projection);
+    if (!cleanup.keep.length) throw Error('No valid unique polygons');
+    const coordinates = new Float64Array(cleanup.keep.length*n*3);
+    cleanup.keep.forEach((id, i) => coordinates.set(xyz.subarray(id*n*3,(id+1)*n*3),i*n*3));
+    const poly = create('vtkPolyData'), points = create('vtkPoints'), cells = create('vtkCellArray');
+    const coords = session.typedArrayInterface.toVTKAoSArray(coordinates,3,'Points');
+    fresh.push(coords); points.setData(coords);
+    for (let i=0;i<cleanup.keep.length;i++) {
+        cells.insertNextCell(n);
+        for (let j=0;j<n;j++) cells.insertCellPoint(i*n+j);
+    }
+    poly.setPoints(points); poly.setPolys(cells);
+    const ids = session.typedArrayInterface.toVTKAoSArray(Float64Array.from(cleanup.keep),1,'OriginalCellId');
+    fresh.push(ids); poly.getCellData().addArray(ids);
+    const clean = create('vtkCleanPolyData');
+    clean.setInputData(poly); clean.pointMergingOn(); clean.toleranceIsAbsoluteOn();
+    clean.setAbsoluteTolerance(1e-6); clean.convertPolysToLinesOff?.(); clean.convertLinesToPointsOff?.();
+    if (!frameBusy) await processingStage('Merging vertices');
+    clean.update();
+    let source = clean.getOutput(), filter = 'Geometric';
+    try {
+        const duplicate = create('vtkRemoveDuplicatePolys');
+        duplicate.setInputConnection(clean.getOutputPort());
+        if (!frameBusy) await processingStage('Removing duplicate polygons');
+        duplicate.update(); source = duplicate.getOutput(); filter += ' + vtkRemoveDuplicatePolys';
+    } catch (error) { console.warn('Native duplicate filter unavailable',error); }
+    const cellIds = originalCellIds(source, values.length);
+    if (!cellIds.length) throw Error('No polygons after cleaning');
+    const cleaned = create('vtkPolyData'); cleaned.shallowCopy(source);
+    const diagnostics = {before: poly.getNumberOfPoints(), after: cleaned.getNumberOfPoints(),
+        polygons: cleaned.getNumberOfPolys(), cleanup, filter, cached: true, range: null,
+        timings: {}, ms: performance.now()-started};
+    return {cleaned, cellIds, diagnostics};
+}
+
+async function refreshIsobands() {
+    const started = performance.now();
+    const create = name => { const object = vtk[name](); objects.push(object); return object; };
+    if (!isobandPipeline) {
+        const input = create('vtkPolyData'); input.shallowCopy(activePoly);
+        const c2p = create('vtkCellDataToPointData'); c2p.setInputData(input); c2p.setPassCellData(1);
+        const triangle = create('vtkTriangleFilter'); triangle.setInputConnection(c2p.getOutputPort());
+        triangle.passLinesOff?.(); triangle.passVertsOff?.();
+        isobandPipeline = {input,c2p,triangle,scalars:null,triangles:null};
+    }
+    const p = isobandPipeline;
+    const selected = Float32Array.from(meshCellIds, i => rawValues[i]);
+    const values = levelSettings.mode === 'discrete' ? Float32Array.from(selected,v=>(v-levelSettings.lo)/levelSettings.delta) : selected;
+    const next = session.typedArrayInterface.toVTKAoSArray(values,1,'IsobandValues');
+    objects.push(next); p.input.getCellData().setScalars(next);
+    if (p.scalars) { objects.splice(objects.indexOf(p.scalars),1); p.scalars.$delete(); }
+    p.scalars=next; p.input.modified();
+    if (!frameBusy) await processingStage('Interpolating cell data to vertices');
+    p.c2p.update();
+    if (!p.triangles && !p.cacheAttempted) {
+        p.cacheAttempted=true;
+        if (!frameBusy) await processingStage('Triangulating polygons');
+        p.triangle.update();
+        const output=p.triangle.getOutput();
+        if (output.getNumberOfPoints() === p.input.getNumberOfPoints()) {
+            p.triangles=create('vtkPolyData'); p.triangles.shallowCopy(output);
+        }
+    }
+    if (p.triangles) {
+        p.triangles.getPointData().setScalars(p.c2p.getOutput().getPointData().getScalars());
+        p.triangles.modified(); activeMapper.setInputData(p.triangles);
+    } else { p.triangle.update(); activeMapper.setInputConnection(p.triangle.getOutputPort()); }
+    activeMapper.setScalarModeToUsePointData(); activeMapper.interpolateScalarsBeforeMappingOn();
+    meshDiagnostics.range=measured(()=>{
+        const r=Array.from(p.c2p.getOutput().getPointData().getScalars().getRange(0));
+        return levelSettings.mode==='discrete'?r.map(v=>v*levelSettings.delta+levelSettings.lo):r;
+    });
+    meshDiagnostics.cached=Boolean(p.triangles);
+    meshDiagnostics.polygons=(p.triangles||p.triangle.getOutput()).getNumberOfPolys();
+    meshDiagnostics.ms=performance.now()-started;
+}
+
+function syncRepresentation() {
+    for (const input of $('representation').querySelectorAll('input')) {
+        input.checked = input.value === representation;
+    }
+}
+
+async function changeRepresentation() {
+    if (busy || !activePoly) { syncRepresentation(); return; }
+    stopPlayback();
+    busy = true;
+    try {
+        representation = $('representation').querySelector('input:checked').value;
+        if (isIsobands()) { clearPick(); await refreshIsobands(); }
+        else {
+            activeMapper.setInputData(activePoly);
+            activeMapper.setScalarModeToUseCellData();
+            activeMapper.interpolateScalarsBeforeMappingOff();
+            await refreshScalars(false);
+        }
+        await processingStage("Rendering");
+        await win.render();
+        publishMeshStatus();
+    } catch (error) {
+        activeMapper.setInputData(activePoly);
+        activeMapper.setScalarModeToUseCellData();
+        activeMapper.interpolateScalarsBeforeMappingOff();
+        representation = 'cells'; syncRepresentation();
+        await refreshScalars(false);
+        await win.render();
+        report(error);
+    } finally { endProcessing(); busy = false; scheduleCanvasResize(); }
+}
+
+async function refreshScalars(refreshPalette = true) {
+    if (isIsobands()) {
+        await refreshIsobands();
+        if (refreshPalette) {
+            applyPalette(activeLut);
+            const [lo, hi] = displayRange(rawValues);
+            activeMapper.setScalarRange(levelSettings.mode === "discrete" ? 0 : lo, levelSettings.mode === "discrete" ? levelSettings.count : hi);
+        }
+        return;
+    }
+    meshDiagnostics.range = null;
+    meshDiagnostics.polygons = activePoly.getNumberOfPolys();
+    const values = mappedValues(Float32Array.from(meshCellIds, i => rawValues[i]));
     if (typeof activeScalars.setValue === 'function') {
         for (let i = 0; i < values.length; i++) activeScalars.setValue(i, values[i]);
         activeScalars.modified();
@@ -416,7 +611,7 @@ window.updateScalars = async function(values) {
     rawValues = new Float32Array(values);
     const levelsChanged = levelSettings.pending;
     initializeLevels(rawValues);
-    refreshScalars(levelsChanged);
+    await refreshScalars(levelsChanged);
     await win.render();
 };
 
@@ -438,10 +633,11 @@ async function autoLevels() {
     try {
         levelSettings = { mode: $('level-mode').value, pending: true };
         initializeLevels(rawValues);
-        refreshScalars();
+        await refreshScalars(true);
         await win.render();
+        publishMeshStatus();
     } catch (error) { report(error); }
-    finally { busy = false; scheduleCanvasResize(); }
+    finally { endProcessing(); busy = false; scheduleCanvasResize(); }
 }
 
 async function applyLevels() {
@@ -459,9 +655,9 @@ async function applyLevels() {
     }
     levelSettings = { mode, lo, hi, delta, count };
     busy = true;
-    try { refreshScalars(); await win.render(); }
+    try { await refreshScalars(true); await win.render(); publishMeshStatus(); }
     catch (error) { report(error); }
-    finally { busy = false; scheduleCanvasResize(); }
+    finally { endProcessing(); busy = false; scheduleCanvasResize(); }
 }
 
 // Read the actual VTK color schemes exposed by the WASM runtime.
@@ -557,7 +753,7 @@ async function updateContinents() {
     mapper.scalarVisibilityOff();
     const next = create('vtkActor');
     next.setMapper(mapper);
-    next.setPickable(false);
+    next.setPickable(0);
     next.getProperty().setColor(...pickerRGB('coast-color'));
     next.getProperty().setAmbient(1);
     next.getProperty().setDiffuse(0);
@@ -603,12 +799,14 @@ function createBoundaryActor(create, fresh, count, n, projection, xyz, offsetMul
     property.setAmbient(1);
     property.setDiffuse(0);
     property.setLineWidth(1);
-    result.setPickable(false);
+    result.setPickable(0);
     return result;
 }
 
 // Entry point called by Python after CF grid extraction and projection.
-window.drawMesh = async function (xyz, values, n, projection, originalIndices, domainJSON) {
+window.drawMesh = async function (xyz, values, n, projection, originalIndices, domainJSON, cellCount) {
+    totalCells = Number(cellCount);
+    meshDiagnostics = null;
     const fresh = [];
     const create = name => {
         const object = vtk[name]();
@@ -616,22 +814,12 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
         return object;
     };
     try {
-        const points = create('vtkPoints');
-        const cells = create('vtkCellArray');
-        const poly = create('vtkPolyData');
         const tai = session.typedArrayInterface;
         const coordinates = new Float32Array(xyz);
-        const coords = tai.toVTKAoSArray(coordinates, 3, 'Points');
-        fresh.push(coords);
-        points.setData(coords);
-        for (let i = 0; i < values.length; i++) {
-            cells.insertNextCell(n);
-            for (let j = 0; j < n; j++) cells.insertCellPoint(i * n + j);
-        }
-        poly.setPoints(points);
-        poly.setPolys(cells);
+        const prepared = await prepareMesh(create, fresh, new Float64Array(xyz), values, n, projection);
+        const poly = prepared.cleaned;
         initializeLevels(values);
-        const scalars = tai.toVTKAoSArray(mappedValues(values), 1, 'Values');
+        const scalars = tai.toVTKAoSArray(mappedValues(Float32Array.from(prepared.cellIds, i => values[i])), 1, 'Values');
         fresh.push(scalars);
         poly.getCellData().setScalars(scalars);
         const { lut, lo, hi } = createLookupTable(create, values);
@@ -645,10 +833,13 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
         next.getProperty().setAmbient(1);
         next.getProperty().setDiffuse(0);
         next.getProperty().edgeVisibilityOff();
-        const nextBoundary = createBoundaryActor(create, fresh, values.length, n, projection, coordinates);
+        const boundaryCoordinates = new Float32Array(prepared.cellIds.length*n*3);
+        prepared.cellIds.forEach((id,i)=>boundaryCoordinates.set(coordinates.subarray(id*n*3,(id+1)*n*3),i*n*3));
+        const nextBoundary = createBoundaryActor(create, fresh, prepared.cellIds.length, n, projection, boundaryCoordinates);
 
         // Replace the previous scene only after the new mesh is ready.
         if (pickActor) { removeActor(pickActor); for (const o of pickObjects.reverse()) o.$delete(); pickObjects = []; pickActor = null; }
+        meshCellIds = prepared.cellIds; retainedCells = new Set(meshCellIds); meshDiagnostics = prepared.diagnostics;
         pickCoordinates = coordinates; pickIndices = new Int32Array(originalIndices); pickVertices = n;
         if (actor) removeActor(actor);
         if (boundaryActor && boundariesAdded) removeActor(boundaryActor);
@@ -678,6 +869,7 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
         if(projection!=='linear') { if ($("edges").checked) { addActor(boundaryActor,false); boundariesAdded=true; } } else updateBoundaries();
         for (const object of objects.reverse()) object.$delete();
         objects = fresh;
+        isobandPipeline = null;
         synchronizeCanvas();
         if (lastProjection !== projection) {
             interactor.setInteractorStyle(projection === 'sphere' ? cameraStyle : imageStyle);
@@ -698,6 +890,8 @@ window.drawMesh = async function (xyz, values, n, projection, originalIndices, d
                 camera.setParallelScale(Math.max(camera.getParallelScale(), 1.05 * Math.max(1, $('viewport').clientHeight / Math.max(1, $('viewport').clientWidth))));
             }
         }
+        if (isIsobands()) await refreshIsobands();
+        if (!frameBusy) await processingStage("Rendering");
         refreshAxes();
         renderer.resetCameraClippingRange();
         applyBackground();
@@ -721,6 +915,7 @@ async function update(animation = false) {
     frameBusy = animation;
     if (!animation) $('controls').disabled = true;
     try {
+        if (!animation) await processingStage("Preparing data");
         const variable = variables[$('variable').selectedIndex];
         const indices = {};
         for (const input of $('axes').querySelectorAll('input')) {
@@ -735,6 +930,7 @@ async function update(animation = false) {
         const info = JSON.parse(await py.runPythonAsync(
             'await display(selected, indices_json, projection)'
         ));
+        lastMeshUpdate = info;
         if (geometryChanged) {
             try { await updateContinents(); renderer.resetCameraClippingRange(); await win.render(); } catch (error) { report(error); }
         }
@@ -748,7 +944,8 @@ async function update(animation = false) {
         if (picked) {
             if (geometryChanged) { highlightCell(pickedIndex(picked.flat)); await win.render(); }
             pickedStatus();
-        } else log(`${info.cells.toLocaleString()} valid cells\nMin: ${Number(info.minimum).toPrecision(7)}\nMax: ${Number(info.maximum).toPrecision(7)}`);
+        } else if (meshStatus()) publishMeshStatus();
+        else log(`${info.cells.toLocaleString()} valid cells\nMin: ${Number(info.minimum).toPrecision(7)}\nMax: ${Number(info.maximum).toPrecision(7)}`);
         return true;
     } catch (error) {
         stopPlayback();
@@ -757,6 +954,7 @@ async function update(animation = false) {
     } finally {
         busy = false;
         frameBusy = false;
+        endProcessing();
         if (!animation) $('controls').disabled = false;
         if (!animation) scheduleCanvasResize();
     }
@@ -872,7 +1070,7 @@ function axes(preserve = false) {
 let remoteReady = false;
 async function load(file) {
     if (!file || !ready || busy) return;
-    clearPick(); displayed = null;
+    clearPick(); displayed = null; lastMeshUpdate = null;
     const remote = typeof file === 'string';
     const label = remote ? file : file.name;
     stopPlayback();
@@ -1107,6 +1305,7 @@ function bindEvents() {
             $(id).addEventListener(type, event => event.stopPropagation());
         }
     }
+    $('representation').onchange = changeRepresentation;
     $('edges').onchange = async () => {
         updateBoundaries();
         if (win) await win.render();
@@ -1209,7 +1408,7 @@ async function initialize() {
     viewportObserver.observe($('viewport'));
     window.addEventListener('resize', scheduleCanvasResize);
     for (const name of ['dataset.py', 'grid.py', 'calculations.py', 'error_reporting.py', 'cf_diagnostics.py', 'viewer.py']) {
-        const response = await fetch('python/' + name + '?rev=59.0', {cache: 'no-store'});
+        const response = await fetch('python/' + name + '?rev=69.0', {cache: 'no-store'});
         if (!response.ok) throw Error('Cannot fetch ' + name);
         py.FS.writeFile('/' + name, await response.text());
     }

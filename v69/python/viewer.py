@@ -6,7 +6,7 @@ import numpy as np
 from netCDF4 import Dataset, num2date
 from dataset import open_dataset
 from calculations import DatasetView, CalculatedVariable
-from grid import grid, compute_projection, coordinates, geographic_domain, split_coastline
+from grid import grid_identity, grid, compute_projection, coordinates, geographic_domain, split_coastline, array
 from pyodide.ffi import to_js
 from js import drawMesh, updateScalars
 nc = None
@@ -170,11 +170,13 @@ def operation_axes(v, dims):
 async def display(name, indices_json, projection):
     global _geometry, _grid_cache
     v = nc.variables[name]
-    # Keep only the current variable grid; never cache the full data cube.
-    if _grid_cache is None or _grid_cache[0] != name:
+    # Retain only the current horizontal grid, independently of field name.
+    grid_key = grid_identity(nc, v)
+    grid_reused = _grid_cache is not None and _grid_cache[0] == grid_key
+    if not grid_reused:
         dims, lon, lat = grid(nc, v)
         geographic_valid = np.isfinite(lon).all(-1) & np.isfinite(lat).all(-1)
-        _grid_cache = (name, dims, lon, lat, geographic_valid)
+        _grid_cache = (grid_key, dims, lon, lat, geographic_valid)
     _, dims, lon, lat, geographic_valid = _grid_cache
     indices = json.loads(indices_json)
     remaining = [d for d in v.dimensions if d in dims]
@@ -185,18 +187,25 @@ async def display(name, indices_json, projection):
     if not valid.any():
         raise ValueError('No valid cells in this slice')
     vals = values[valid].astype('float32')
-    # Reuse topology only when the variable, projection and valid-cell mask match.
-    geometry_key = (name, projection)
-    if (_geometry is not None and _geometry[0] == geometry_key
-            and np.array_equal(_geometry[1], valid)):
+    # Reuse topology only when grid, projection and valid-cell mask match.
+    geometry_key = (grid_key, projection)
+    topology_reused = (_geometry is not None and _geometry[0] == geometry_key
+                       and np.array_equal(_geometry[1], valid))
+    reason = ('initial mesh' if _geometry is None else
+              'grid changed' if _geometry[0][0] != grid_key else
+              'projection changed' if _geometry[0][1] != projection else
+              'mask changed')
+    if topology_reused:
         await updateScalars(to_js(vals))
     else:
-        xyz = compute_projection(lon[valid], lat[valid], projection).astype('float32')
+        xyz = compute_projection(lon[valid].astype("float64"), lat[valid].astype("float64"), projection).astype('float64')
         # Determine periodicity from the complete grid, not the current data mask.
         domain = geographic_domain(lon, lat, geographic_valid)
-        await drawMesh(to_js(xyz.ravel()), to_js(vals), xyz.shape[1], projection, to_js(np.flatnonzero(valid).astype(np.int32)), json.dumps(domain))
+        _geometry = None  # Do not reuse a partially replaced scene after an error.
+        await drawMesh(to_js(xyz.ravel()), to_js(vals), xyz.shape[1], projection, to_js(np.flatnonzero(valid).astype(np.int32)), json.dumps(domain), int(valid.size))
         _geometry = (geometry_key, valid.copy())
-    return json.dumps(dict(cells=int(valid.sum()), minimum=float(vals.min()), maximum=float(vals.max()), units=getattr(v, 'units', '')))
+    return json.dumps(dict(grid_reused=grid_reused, topology_reused=topology_reused,
+                           topology_reason=None if topology_reused else reason, cells=int(valid.sum()), minimum=float(vals.min()), maximum=float(vals.max()), units=getattr(v, 'units', '')))
 
 
 
@@ -226,6 +235,8 @@ def coastlines(path, projection):
 def picked_cell(name, flat_index):
     """Resolve the original CF cell, not the compacted VTK cell ID."""
     v = nc.variables[name]
+    if _grid_cache is None or _grid_cache[0] != grid_identity(nc, v):
+        raise ValueError("Selected grid is not currently displayed")
     _, dims, lon, lat, _ = _grid_cache
     ij = np.unravel_index(int(flat_index), lon.shape[:-1])
     lookup = dict(zip(dims, ij))
@@ -247,9 +258,7 @@ def define_calculated(expression, label, units):
         raise
 
 def delete_calculated(name):
-    global _geometry, _grid_cache
     nc.delete(name)
-    _geometry = _grid_cache = None
     return list_variables()
 
 

@@ -8,7 +8,7 @@ const update = createBackgroundSphere(vtk, renderer);
 update('sphere', false, .999, [ .69,.69,.69 ]);
 assert.equal(calls.length, 0);
 update('sphere', true, .999, [.69,.69,.69]);
-assert.ok(calls.some(c=>c[0]==='setPickable' && c[1]===false));
+assert.ok(calls.some(c=>c[0]==='setPickable' && c[1]===0));
 assert.ok(calls.some(c=>c[0]==='setRadius' && c[1]===.999));
 update('sphere', true, .99, [1,0,0]);
 assert.equal(calls.filter(c=>c[0]==='add').length,1);

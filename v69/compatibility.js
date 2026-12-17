@@ -45,7 +45,7 @@
     status.textContent = 'Browser compatibility check passed. Loading application…';
     var app = document.createElement('script');
     app.type = 'module';
-    app.src = 'main.js?rev=54.0';
+    app.src = 'main.js?rev=69.0';
     app.onerror = function () { fail('Cannot load or execute application JavaScript'); };
     document.body.appendChild(app);
 })();

@@ -169,7 +169,7 @@ header.navbar { justify-content: flex-start; gap: 8px; padding-left: 12px; }
 .time-player button { margin-top: 0; }
 
 /* Block the entire application until startup resources are ready. */
-#startup-overlay {
+#startup-overlay, #processing-overlay {
     position: fixed;
     inset: 0;
     z-index: 10000;
@@ -178,7 +178,7 @@ header.navbar { justify-content: flex-start; gap: 8px; padding-left: 12px; }
     place-items: center;
     cursor: wait;
 }
-#startup-overlay[hidden], #startup-spinner[hidden] { display: none; }
+#processing-overlay[hidden], #startup-overlay[hidden], #startup-spinner[hidden] { display: none; }
 .startup-message {
     color: white;
     text-align: center;
@@ -186,7 +186,7 @@ header.navbar { justify-content: flex-start; gap: 8px; padding-left: 12px; }
     max-width: 90%;
     overflow-wrap: anywhere;
 }
-#startup-status { margin-top: 12px; }
+#startup-status, #processing-status { margin-top: 12px; }
 
 /* Keep the clear button within the existing status heading height. */
 .status-header { position: relative; }

@@ -38,6 +38,19 @@ def coordinates(nc, v):
     return (find('longitude'), find('latitude'))
 
 
+def grid_identity(nc, v):
+    """Identify the actual CF coordinate and bounds objects, not the field name.
+
+    DatasetView retains these objects for the lifetime of the open dataset.
+    Distinct staggered coordinates must never share a topology by shape alone.
+    """
+    lon, lat = coordinates(nc, v)
+    return tuple((id(c), tuple(c.dimensions), tuple(c.shape),
+                  getattr(c, 'bounds', ''),
+                  id(nc.variables.get(getattr(c, 'bounds', ''))))
+                 for c in (lon, lat))
+
+
 def bounds_issue(nc, coord):
     name = getattr(coord, 'bounds', '')
     label = getattr(coord, 'name', getattr(coord, 'standard_name', 'coordinate'))

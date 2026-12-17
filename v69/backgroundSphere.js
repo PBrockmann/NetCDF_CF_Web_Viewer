@@ -19,7 +19,7 @@ export function createBackgroundSphere(vtk, renderer) {
             mapper.scalarVisibilityOff();
             actor = vtk.vtkActor();
             actor.setMapper(mapper);
-            actor.setPickable(false);
+            actor.setPickable(0);
             actor.getProperty().setAmbient(1);
             actor.getProperty().setDiffuse(0);
         }
